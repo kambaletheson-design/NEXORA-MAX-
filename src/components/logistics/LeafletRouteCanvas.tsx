@@ -23,6 +23,7 @@ export interface CorridorMapRouteItem {
   current?: LatLngPoint;
   roadGeometry?: LatLngPoint[];
   gpsBadgeText?: string;
+  accuracyMeters?: number;
 }
 
 interface LeafletRouteCanvasProps {
@@ -209,8 +210,11 @@ export function LeafletRouteCanvas({
   const baseLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const overlayLayerRef = useRef<L.LayerGroup | null>(null);
   const vehicleLayerRef = useRef<L.LayerGroup | null>(null);
+  const accuracyCircleRef = useRef<L.Circle | null>(null);
   const vehicleMarkersRef = useRef<Map<string, { marker: L.Marker; pos: LatLngPoint; rafId?: number }>>(new Map());
   const lastFitKeyRef = useRef<string>('');
+  const followSelectedRef = useRef<boolean>(true);
+  const lastFollowedCoordKeyRef = useRef<string>('');
   const onSelectRef = useRef(onSelectRoute);
   onSelectRef.current = onSelectRoute;
 
@@ -247,12 +251,20 @@ export function LeafletRouteCanvas({
         : null;
     resizeObserver?.observe(el);
 
+    map.on('dragstart', () => {
+      followSelectedRef.current = false;
+    });
+
     return () => {
       resizeObserver?.disconnect();
       for (const entry of vehicleMarkersRef.current.values()) {
         if (entry.rafId) cancelAnimationFrame(entry.rafId);
       }
       vehicleMarkersRef.current.clear();
+      if (accuracyCircleRef.current) {
+        accuracyCircleRef.current.remove();
+        accuracyCircleRef.current = null;
+      }
       baseGroup.clearLayers();
       group.clearLayers();
       vehicleGroup.clearLayers();
@@ -407,7 +419,9 @@ export function LeafletRouteCanvas({
         activeVehicleIds.add(route.id);
         const target = route.current;
         const existing = vehicleMarkersRef.current.get(route.id);
-        const truckIcon = createTruckIcon(route.isSelected ? '#059669' : '#d97706', route.isSelected ? 34 : 28);
+        // Use actual operational status color (route.color) so stale/offline vehicles never appear falsely green
+        const truckColor = route.color || (route.isSelected ? '#059669' : '#d97706');
+        const truckIcon = createTruckIcon(truckColor, route.isSelected ? 36 : 28);
         if (existing) {
           existing.marker.setIcon(truckIcon);
           existing.marker.setZIndexOffset(route.isSelected ? 500 : 250);
@@ -419,22 +433,35 @@ export function LeafletRouteCanvas({
             Math.abs(from.lat - target.lat) > 0.00001 || Math.abs(from.lng - target.lng) > 0.00001;
           if (moved) {
             if (existing.rafId) cancelAnimationFrame(existing.rafId);
-            const startMs = performance.now();
-            const durationMs = 900;
-            const animate = (now: number) => {
-              const rawT = (now - startMs) / durationMs;
-              const eased = 1 - Math.pow(1 - Math.max(0, Math.min(1, rawT)), 3);
-              const nextLat = from.lat + (target.lat - from.lat) * eased;
-              const nextLng = from.lng + (target.lng - from.lng) * eased;
-              existing.pos = { lat: nextLat, lng: nextLng };
-              existing.marker.setLatLng([nextLat, nextLng]);
-              if (rawT < 1) {
+            const tabHidden = typeof document !== 'undefined' && document.hidden;
+            const prefersReduced =
+              typeof window !== 'undefined' &&
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            if (tabHidden || prefersReduced) {
+              existing.pos = { lat: target.lat, lng: target.lng };
+              existing.marker.setLatLng([target.lat, target.lng]);
+              existing.rafId = undefined;
+            } else {
+              const startMs = performance.now();
+              const durationMs = 750;
+              const animate = (now: number) => {
+                const rawT = (now - startMs) / durationMs;
+                if (rawT >= 1) {
+                  existing.pos = { lat: target.lat, lng: target.lng };
+                  existing.marker.setLatLng([target.lat, target.lng]);
+                  existing.rafId = undefined;
+                  return;
+                }
+                const eased = 1 - Math.pow(1 - Math.max(0, rawT), 3);
+                const nextLat = from.lat + (target.lat - from.lat) * eased;
+                const nextLng = from.lng + (target.lng - from.lng) * eased;
+                existing.pos = { lat: nextLat, lng: nextLng };
+                existing.marker.setLatLng([nextLat, nextLng]);
                 existing.rafId = requestAnimationFrame(animate);
-              } else {
-                existing.rafId = undefined;
-              }
-            };
-            existing.rafId = requestAnimationFrame(animate);
+              };
+              existing.rafId = requestAnimationFrame(animate);
+            }
           }
         } else {
           const marker = L.marker([target.lat, target.lng], {
@@ -449,9 +476,35 @@ export function LeafletRouteCanvas({
             marker.on('click', () => onSelectRef.current?.(route.id));
           }
           marker.addTo(vehicleLayer);
-          vehicleMarkersRef.current.set(route.id, { marker, pos: target });
+          vehicleMarkersRef.current.set(route.id, { marker, pos: { lat: target.lat, lng: target.lng } });
         }
       }
+    }
+
+    // Draw GPS accuracy ring around the selected vehicle's genuine live coordinate
+    if (accuracyCircleRef.current) {
+      accuracyCircleRef.current.remove();
+      accuracyCircleRef.current = null;
+    }
+    const activeFocusedRoute = selectedRoutes[0] || (routes.length === 1 ? routes[0] : null);
+    if (
+      activeFocusedRoute?.current &&
+      typeof activeFocusedRoute.accuracyMeters === 'number' &&
+      Number.isFinite(activeFocusedRoute.accuracyMeters) &&
+      activeFocusedRoute.accuracyMeters > 0
+    ) {
+      const clampedRadius = Math.max(5, Math.min(2500, activeFocusedRoute.accuracyMeters));
+      const circleColor = activeFocusedRoute.accuracyMeters > 250 ? '#b45309' : activeFocusedRoute.color || '#059669';
+      accuracyCircleRef.current = L.circle(
+        [activeFocusedRoute.current.lat, activeFocusedRoute.current.lng],
+        {
+          radius: clampedRadius,
+          color: circleColor,
+          fillColor: circleColor,
+          fillOpacity: 0.14,
+          weight: 1.5,
+        },
+      ).addTo(layer);
     }
 
     // Remove stale vehicle markers for routes no longer shown
@@ -490,27 +543,62 @@ export function LeafletRouteCanvas({
       }
       if (fitPoints.length === 1) {
         lastFitKeyRef.current = fitKey;
-        map.setView(fitPoints[0], 12, { animate: false });
+        map.setView(fitPoints[0], 13, { animate: false });
       } else if (fitPoints.length >= 2) {
         const bounds = L.latLngBounds(fitPoints);
         if (bounds.isValid()) {
           lastFitKeyRef.current = fitKey;
-          map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13, animate: false });
+          map.fitBounds(bounds, { padding: [36, 36], maxZoom: 14, animate: false });
+        }
+      }
+    } else if (followSelectedRef.current && activeFocusedRoute?.current) {
+      const coordKey = `${activeFocusedRoute.id}:${activeFocusedRoute.current.lat.toFixed(5)},${activeFocusedRoute.current.lng.toFixed(5)}`;
+      if (lastFollowedCoordKeyRef.current !== coordKey) {
+        lastFollowedCoordKeyRef.current = coordKey;
+        const pt = L.latLng(activeFocusedRoute.current.lat, activeFocusedRoute.current.lng);
+        if (!map.getBounds().pad(-0.12).contains(pt)) {
+          map.panTo(pt, { animate: true, duration: 0.6 });
         }
       }
     }
   }, [routes, selectedId, geofences, routeHistory]);
 
+  const focusedLivePoint =
+    (selectedId ? routes.find((r) => r.id === selectedId) : routes.length === 1 ? routes[0] : null)
+      ?.current || null;
+
+  const handleRecenterOnDriver = () => {
+    const map = mapRef.current;
+    if (!map || !focusedLivePoint) return;
+    followSelectedRef.current = true;
+    const nextZoom = Math.max(map.getZoom(), 14);
+    map.setView([focusedLivePoint.lat, focusedLivePoint.lng], nextZoom, { animate: true });
+  };
+
   return (
-    <div
-      ref={containerRef}
-      className={className}
-      aria-label={
-        mapTypeId === 'roadmap'
-          ? 'Interactive OpenStreetMap Shipment Map'
-          : 'Interactive Satellite Shipment Map'
-      }
-    />
+    <div className={`${className} relative`}>
+      <div
+        ref={containerRef}
+        className="w-full h-full"
+        aria-label={
+          mapTypeId === 'roadmap'
+            ? 'Interactive OpenStreetMap Shipment Map'
+            : 'Interactive Satellite Shipment Map'
+        }
+      />
+      {focusedLivePoint && (
+        <button
+          type="button"
+          onClick={handleRecenterOnDriver}
+          title="Center on live driver location"
+          aria-label="Center on live driver location"
+          className="absolute bottom-3 right-3 z-[400] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-sm text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" />
+          <span>Center Driver</span>
+        </button>
+      )}
+    </div>
   );
 }
 

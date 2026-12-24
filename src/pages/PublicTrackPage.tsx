@@ -293,6 +293,43 @@ export function PublicTrackPage() {
     );
   }, [user?.uid, user?.emailVerified, record?.shipmentId]);
 
+  // Real-time listener for live_locations/{shipmentId} ONLY for authorized verified viewers on active shipments
+  useEffect(() => {
+    if (
+      !user?.uid ||
+      !user.emailVerified ||
+      !record?.shipmentId ||
+      !accessState.liveGpsAuthorized ||
+      isTerminalShipmentStatus(record.status)
+    ) {
+      return;
+    }
+    return onSnapshot(
+      doc(db, 'live_locations', record.shipmentId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const loc = snap.data() as LiveLocationRecord;
+        if (
+          !loc.consentGranted ||
+          typeof loc.lat !== 'number' ||
+          typeof loc.lng !== 'number' ||
+          !Number.isFinite(loc.lat) ||
+          !Number.isFinite(loc.lng) ||
+          (Math.abs(loc.lat) < 0.0001 && Math.abs(loc.lng) < 0.0001)
+        ) {
+          return;
+        }
+        setAccessState((prev) => ({
+          ...prev,
+          liveLocation: loc,
+        }));
+      },
+      () => {
+        // Keep existing authorized fallback silently
+      },
+    );
+  }, [user?.uid, user?.emailVerified, record?.shipmentId, record?.status, accessState.liveGpsAuthorized]);
+
   const authorizedShipmentId = authorizedShipment?.id || '';
   const authorizedShipmentStatus = authorizedShipment?.status || '';
   const authorizedShipmentConsent = authorizedShipment?.driverConsentStatus || '';
@@ -539,7 +576,14 @@ export function PublicTrackPage() {
   // Pick the freshest genuine GPS fix between real-time Firestore authorizedShipment and server-verified liveLocation
   const freshestAuthorizedFix = useMemo(() => {
     if (!liveGpsAuthorized) return null;
-    const candidates: Array<{ lat: number; lng: number; speedKmh?: number; atIso?: string; tsMs: number }> = [];
+    const candidates: Array<{
+      lat: number;
+      lng: number;
+      speedKmh?: number;
+      accuracyMeters?: number;
+      atIso?: string;
+      tsMs: number;
+    }> = [];
     if (
       authorizedShipment &&
       typeof authorizedShipment.currentLat === 'number' &&
@@ -552,6 +596,7 @@ export function PublicTrackPage() {
         lat: authorizedShipment.currentLat,
         lng: authorizedShipment.currentLng,
         speedKmh: authorizedShipment.gpsSpeedKmh,
+        accuracyMeters: authorizedShipment.gpsAccuracyMeters,
         atIso: authorizedShipment.lastGpsUpdateAt,
         tsMs: Date.parse(authorizedShipment.lastGpsUpdateAt || '') || 0,
       });
@@ -568,6 +613,7 @@ export function PublicTrackPage() {
         lat: accessState.liveLocation.lat,
         lng: accessState.liveLocation.lng,
         speedKmh: accessState.liveLocation.speedKmh,
+        accuracyMeters: accessState.liveLocation.accuracyMeters,
         atIso: accessState.liveLocation.timestampUtc,
         tsMs: Date.parse(accessState.liveLocation.timestampUtc || '') || 0,
       });
@@ -596,10 +642,24 @@ export function PublicTrackPage() {
   const effectiveLat = freshestAuthorizedFix?.lat;
   const effectiveLng = freshestAuthorizedFix?.lng;
   const effectiveSpeedKmh = freshestAuthorizedFix?.speedKmh;
+  const effectiveAccuracyMeters = freshestAuthorizedFix?.accuracyMeters;
   const effectiveLastGpsAt = freshestAuthorizedFix?.atIso;
+
+  // Tick every 15s while tracking is live so staleness / lost signal updates automatically
+  useEffect(() => {
+    if (!liveGpsAuthorized || !record || isTerminalShipmentStatus(record.status)) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [liveGpsAuthorized, record]);
 
   const gpsStatus = useMemo(() => {
     if (!record || !liveGpsAuthorized) {
+      return { isLive: false, reason: 'disabled' as const, ageSeconds: null };
+    }
+    if (
+      authorizedShipment?.driverConsentStatus === 'declined' ||
+      authorizedShipment?.driverConsentStatus === 'revoked'
+    ) {
       return { isLive: false, reason: 'disabled' as const, ageSeconds: null };
     }
     const baseEval = evaluateGpsSignal({
@@ -617,6 +677,7 @@ export function PublicTrackPage() {
       lastGpsUpdateAt: effectiveLastGpsAt || undefined,
       hasCurrentCoords:
         typeof effectiveLat === 'number' && typeof effectiveLng === 'number',
+      nowMs,
       staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
     });
     // Cached or offline data must NEVER be reported as LIVE
@@ -628,7 +689,7 @@ export function PublicTrackPage() {
       };
     }
     return baseEval;
-  }, [record, liveGpsAuthorized, authorizedShipment?.liveGpsEnabled, authorizedShipment?.gpsConsentGranted, accessState.liveLocation, effectiveLastGpsAt, effectiveLat, effectiveLng, isCachedOffline, isBrowserOnline]);
+  }, [record, liveGpsAuthorized, authorizedShipment?.driverConsentStatus, authorizedShipment?.liveGpsEnabled, authorizedShipment?.gpsConsentGranted, accessState.liveLocation, effectiveLastGpsAt, effectiveLat, effectiveLng, nowMs, isCachedOffline, isBrowserOnline]);
 
   const routeEta = useMemo(() => {
     if (!record) return { available: false as const, reason: 'no_routing_data' as const };
@@ -740,6 +801,7 @@ export function PublicTrackPage() {
         routeLabel: `${record.origin} → ${record.destination}`,
         subtitle: record.latestLocation,
         speedKmh: liveGpsAuthorized ? effectiveSpeedKmh : undefined,
+        accuracyMeters: liveGpsAuthorized ? effectiveAccuracyMeters : undefined,
         lastUpdatedAt: liveGpsAuthorized ? effectiveLastGpsAt : undefined,
         gpsBadgeText: !liveGpsAuthorized
           ? t('trackPublic.privacyLockedTitle')
@@ -761,6 +823,7 @@ export function PublicTrackPage() {
     effectiveLat,
     effectiveLng,
     effectiveSpeedKmh,
+    effectiveAccuracyMeters,
     effectiveLastGpsAt,
     statusLabel,
     publicOpStatus,

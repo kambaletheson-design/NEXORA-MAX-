@@ -1055,7 +1055,7 @@ export async function recordConsentedGpsPingAtomic(params: {
   publishPublicTracking?: boolean;
   vehicleId?: string;
   tripId?: string;
-}): Promise<void> {
+}): Promise<{ saved: boolean; skippedReason?: 'null_island' | 'stale_timestamp' }> {
   if (!params.gpsConsentGranted || !canCollectDriverGps(params.shipment).allowed) {
     throw new Error('Explicit driver/operator GPS location consent is required before recording live coordinates.');
   }
@@ -1073,12 +1073,12 @@ export async function recordConsentedGpsPingAtomic(params: {
 
   // Enforce strict timestamp monotonicity and reject Null Island (0,0) or duplicate fixes
   if (Math.abs(params.latitude) < 0.0001 && Math.abs(params.longitude) < 0.0001) {
-    return;
+    return { saved: false, skippedReason: 'null_island' };
   }
   const incomingMs = Date.parse(pingIso);
   const existingLatestMs = Date.parse(params.shipment.lastGpsUpdateAt || '');
   if (Number.isFinite(incomingMs) && Number.isFinite(existingLatestMs) && incomingMs <= existingLatestMs) {
-    return;
+    return { saved: false, skippedReason: 'stale_timestamp' };
   }
 
   const lat = Number(params.latitude.toFixed(6));
@@ -1106,7 +1106,9 @@ export async function recordConsentedGpsPingAtomic(params: {
     liveGpsEnabled: true,
     gpsConsentGranted: true,
     lastGpsUpdateAt: pingIso,
+    hasCurrentCoords: true,
     speedKmh: safeSpeed,
+    accuracyMeters: safeAccuracy,
   });
   const batch = writeBatch(db);
 
@@ -1213,6 +1215,8 @@ export async function recordConsentedGpsPingAtomic(params: {
       // Non-fatal if linked vehicle or trip is absent or inaccessible
     }
   }
+
+  return { saved: true };
 }
 
 export async function toggleLiveGpsTracking(params: {

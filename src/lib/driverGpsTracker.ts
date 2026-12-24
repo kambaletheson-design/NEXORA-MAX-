@@ -273,8 +273,16 @@ export function useDriverLiveGps(params: {
       capturedAtIso?: string,
       optimisticShipment?: Shipment,
     ) => {
-      // Reject Null Island (0, 0) coordinates
-      if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) {
+      // Validate finite geographic bounds and reject Null Island (0, 0) coordinates
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180 ||
+        (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
+      ) {
         return false;
       }
 
@@ -354,7 +362,7 @@ export function useDriverLiveGps(params: {
       );
 
       try {
-        await recordConsentedGpsPingAtomic({
+        const result = await recordConsentedGpsPingAtomic({
           pingId,
           shipment: effectiveShipment,
           existingEvents: latestEventsRef.current,
@@ -369,12 +377,45 @@ export function useDriverLiveGps(params: {
           tripId: matchedTrip?.id || effectiveShipment.tripId,
           vehicleId: matchedTrip?.vehicleId,
         });
+        if (!result.saved) {
+          return false;
+        }
         setLastSentAtIso(nowIso);
         setLastGpsSyncAtIso(actorUid, nowIso);
         setState('active');
-        setErrorMessage(null);
+        setErrorMessage(
+          typeof accuracy === 'number' && accuracy > 250
+            ? `GPS signal accuracy is low (±${accuracy}m). Move to clear sky for a sharper fix.`
+            : null,
+        );
         return true;
-      } catch {
+      } catch (err) {
+        const rawErr = err instanceof Error ? err.message : String(err ?? '');
+        const lowerErr = rawErr.toLowerCase();
+        const isPermanentFailure =
+          lowerErr.includes('permission-denied') ||
+          lowerErr.includes('permission_denied') ||
+          lowerErr.includes('missing or insufficient permissions') ||
+          lowerErr.includes('unauthenticated') ||
+          lowerErr.includes('invalid-argument') ||
+          lowerErr.includes('failed-precondition') ||
+          lowerErr.includes('resource-exhausted') ||
+          lowerErr.includes('quota exceeded') ||
+          lowerErr.includes('consent is required') ||
+          lowerErr.includes('cannot accept live gps');
+
+        if (isPermanentFailure) {
+          setState('unavailable');
+          setErrorMessage(
+            lowerErr.includes('permission')
+              ? 'Location update blocked by server permissions. Confirm you are signed in as the assigned driver with active GPS consent.'
+              : lowerErr.includes('quota')
+                ? 'Database write quota reached. Location updates are temporarily paused.'
+                : 'Location update could not be saved to the server. Please check shipment status and GPS consent.',
+          );
+          return false;
+        }
+
         const nextQueue = queueOfflineGpsPing(actorUid, {
           id: pingId,
           shipmentId: effectiveShipment.id,
@@ -388,6 +429,7 @@ export function useDriverLiveGps(params: {
         });
         setQueuedCount(nextQueue.length);
         setState('offline_queued');
+        setErrorMessage('Network unavailable — latest GPS fix queued and will sync when back online.');
         return false;
       }
     },
@@ -461,9 +503,24 @@ export function useDriverLiveGps(params: {
         const watchId = navigator.geolocation.watchPosition(
           (pos) => {
             const rawTs = typeof pos.timestamp === 'number' && Number.isFinite(pos.timestamp) ? pos.timestamp : Date.now();
-            const nowMs = Math.abs(Date.now() - rawTs) <= 5 * 60_000 ? rawTs : Date.now();
-            const lat = Number(pos.coords.latitude.toFixed(6));
-            const lng = Number(pos.coords.longitude.toFixed(6));
+            const wallNow = Date.now();
+            const clampedTs = Math.abs(wallNow - rawTs) <= 60_000 ? rawTs : wallNow;
+            const prevSentMs = lastDispatchRef.current.atMs ?? 0;
+            const nowMs = clampedTs <= prevSentMs ? Math.max(wallNow, prevSentMs + 1) : clampedTs;
+            const rawLat = pos.coords.latitude;
+            const rawLng = pos.coords.longitude;
+            if (
+              !Number.isFinite(rawLat) ||
+              !Number.isFinite(rawLng) ||
+              rawLat < -90 ||
+              rawLat > 90 ||
+              rawLng < -180 ||
+              rawLng > 180
+            ) {
+              return;
+            }
+            const lat = Number(rawLat.toFixed(6));
+            const lng = Number(rawLng.toFixed(6));
             if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) {
               return;
             }
@@ -527,9 +584,12 @@ export function useDriverLiveGps(params: {
           },
           (err) => {
             const isDenied = err.code === 1;
+            const isTimeout = err.code === 3;
             const msg = isDenied
               ? 'GPS location permission was denied. Enable browser location permissions to share live route progress.'
-              : 'Device GPS signal is currently unavailable. Check device location settings or move to clear sky.';
+              : isTimeout
+                ? 'GPS fix timed out while waiting for satellites. Move outdoors or check Android Location settings.'
+                : 'Device GPS signal is currently unavailable. Check device location settings or move to clear sky.';
 
             if (!settled) {
               settled = true;
@@ -546,12 +606,19 @@ export function useDriverLiveGps(params: {
               return;
             }
 
-            setState(isDenied ? 'denied' : 'unavailable');
+            if (isDenied) {
+              delete acceptedConsentOverrideRef.current[shipment.id];
+              clearGpsWatch();
+              setActiveShipmentId(null);
+              setState('denied');
+            } else {
+              setState('unavailable');
+            }
             setErrorMessage(msg);
           },
           {
             enableHighAccuracy: true,
-            maximumAge: 10_000,
+            maximumAge: 0,
             timeout: 20_000,
           },
         );

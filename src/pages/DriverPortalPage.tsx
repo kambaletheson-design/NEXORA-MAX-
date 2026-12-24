@@ -489,6 +489,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         subtitle: selectedShipment.latestLocation,
         vehicleReg: selectedShipment.vehicleReg,
         speedKmh: gpsTracker.lastSpeedKmh ?? selectedShipment.gpsSpeedKmh,
+        accuracyMeters: gpsTracker.lastAccuracyMeters ?? selectedShipment.gpsAccuracyMeters,
         lastUpdatedAt: gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt,
         gpsBadgeText: gpsSignal.isLive
           ? t('logistics.nx.liveGpsBadge')
@@ -502,6 +503,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
   }, [
     gpsSignal.isLive,
     gpsTracker.activeShipmentId,
+    gpsTracker.lastAccuracyMeters,
     gpsTracker.lastCoords,
     gpsTracker.lastSentAtIso,
     gpsTracker.lastSpeedKmh,

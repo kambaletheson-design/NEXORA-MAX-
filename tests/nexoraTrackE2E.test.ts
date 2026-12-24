@@ -242,7 +242,17 @@ async function runNexoraTrackE2E() {
       },
     ];
 
-    const pub = sanitizePublicShipmentRecord({ shipment, events, nowMs });
+    const lockedPub = sanitizePublicShipmentRecord({ shipment, events, nowMs });
+    assert.equal(lockedPub.liveGpsActive, false);
+    assert.equal(lockedPub.gpsAccessRequiresAuthorization, true);
+    assert.equal(lockedPub.currentLat, undefined);
+    assert.equal(lockedPub.currentLng, undefined);
+
+    const pub = sanitizePublicShipmentRecord({
+      shipment: { ...shipment, gpsPrivacyMode: 'public_with_consent' },
+      events,
+      nowMs,
+    });
     const serialized = JSON.stringify(pub);
     for (const secret of [
       'Kilimanjaro Pharma Ltd',
@@ -261,6 +271,7 @@ async function runNexoraTrackE2E() {
     }
     assert.equal(pub.trackingCode, 'NXR-2026-K9M4P7Q2X8');
     assert.equal(pub.liveGpsActive, true);
+    assert.equal(pub.gpsAccessRequiresAuthorization, false);
     assert.equal(pub.currentLat, -6.8235);
     assert.equal(pub.events.length, 1);
   });

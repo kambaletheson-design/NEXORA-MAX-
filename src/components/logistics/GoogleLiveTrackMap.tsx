@@ -35,6 +35,7 @@ export interface LiveMapItem {
   subtitle?: string;
   vehicleReg?: string;
   speedKmh?: number;
+  accuracyMeters?: number;
   lastUpdatedAt?: string;
   gpsBadgeText?: string;
   isSelected?: boolean;
@@ -284,6 +285,103 @@ function MapBoundsFitter({
   return null;
 }
 
+function AccuracyCircleOverlay({ item }: { item?: LiveMapItem | null }) {
+  const map = useMap();
+  const circleRef = useRef<google.maps.Circle | null>(null);
+  const lat = item?.current?.lat;
+  const lng = item?.current?.lng;
+  const acc = item?.accuracyMeters;
+  const status = item?.operationalStatus;
+
+  useEffect(() => {
+    if (circleRef.current) {
+      circleRef.current.setMap(null);
+      circleRef.current = null;
+    }
+    if (
+      !map ||
+      typeof google === 'undefined' ||
+      !google.maps?.Circle ||
+      typeof lat !== 'number' ||
+      typeof lng !== 'number' ||
+      typeof acc !== 'number' ||
+      !Number.isFinite(acc) ||
+      acc <= 0
+    ) {
+      return;
+    }
+    const color = acc > 250 ? '#b45309' : getOperationalPinColors(status).background;
+    circleRef.current = new google.maps.Circle({
+      map,
+      center: { lat, lng },
+      radius: Math.max(5, Math.min(2500, acc)),
+      strokeColor: color,
+      strokeOpacity: 0.7,
+      strokeWeight: 1.5,
+      fillColor: color,
+      fillOpacity: 0.14,
+    });
+    return () => {
+      if (circleRef.current) {
+        circleRef.current.setMap(null);
+        circleRef.current = null;
+      }
+    };
+  }, [map, lat, lng, acc, status]);
+
+  return null;
+}
+
+function LiveDriverCenterControl({ item }: { item?: LiveMapItem | null }) {
+  const map = useMap();
+  const followRef = useRef<boolean>(true);
+  const lastCoordKeyRef = useRef<string>('');
+  const lat = item?.current?.lat;
+  const lng = item?.current?.lng;
+  const id = item?.id || '';
+
+  useEffect(() => {
+    if (!map || typeof google === 'undefined') return;
+    const listener = map.addListener('dragstart', () => {
+      followRef.current = false;
+    });
+    return () => {
+      listener.remove();
+    };
+  }, [map]);
+
+  useEffect(() => {
+    if (!map || typeof lat !== 'number' || typeof lng !== 'number') return;
+    const key = `${id}:${lat.toFixed(5)},${lng.toFixed(5)}`;
+    if (!followRef.current || lastCoordKeyRef.current === key) return;
+    lastCoordKeyRef.current = key;
+    const bounds = map.getBounds();
+    if (bounds && !bounds.contains({ lat, lng })) {
+      map.panTo({ lat, lng });
+    }
+  }, [map, id, lat, lng]);
+
+  if (typeof lat !== 'number' || typeof lng !== 'number') return null;
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (!map) return;
+        followRef.current = true;
+        map.panTo({ lat, lng });
+        if ((map.getZoom() ?? 0) < 14) map.setZoom(14);
+      }}
+      title="Center on live driver location"
+      aria-label="Center on live driver location"
+      className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-700 shadow-sm text-[11px] font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+    >
+      <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" />
+      <span>Center Driver</span>
+    </button>
+  );
+}
+
 function GeofenceCircleOverlays({ geofences = [] }: { geofences?: GeofenceZone[] }) {
   const map = useMap();
   const circlesRef = useRef<google.maps.Circle[]>([]);
@@ -411,15 +509,17 @@ function VehicleMarkerWithInfo({
       return;
     }
     const startMs = performance.now();
-    const durationMs = 900;
+    const durationMs = 750;
     let rafId = 0;
     const step = (now: number) => {
       const rawT = (now - startMs) / durationMs;
-      const eased = 1 - Math.pow(1 - Math.max(0, Math.min(1, rawT)), 3);
-      setDisplayPos(interpolateLatLng(prev, next, eased));
-      if (rawT < 1) {
-        rafId = requestAnimationFrame(step);
+      if (rawT >= 1) {
+        setDisplayPos(next);
+        return;
       }
+      const eased = 1 - Math.pow(1 - Math.max(0, rawT), 3);
+      setDisplayPos(interpolateLatLng(prev, next, eased));
+      rafId = requestAnimationFrame(step);
     };
     rafId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(rafId);
@@ -493,6 +593,11 @@ function VehicleInfoCard({
           {t('logistics.nx.gpsSpeedLabel')}: {formatSpeedWithUnit(item.speedKmh, distanceUnit)}
         </div>
       )}
+      {typeof item.accuracyMeters === 'number' && (
+        <div className="text-[11px] text-slate-500">
+          {t('logistics.nx.gpsAccuracyLabel')}: ±{Math.round(item.accuracyMeters)}m
+        </div>
+      )}
       {item.lastUpdatedAt && (
         <div className="text-[11px] font-mono text-slate-500">
           {t('trackPublic.lastUpdatedLabel')}: {formatUtcToLocalTimestamp(item.lastUpdatedAt, language)}
@@ -560,6 +665,9 @@ export function GoogleLiveTrackMap({
       if (typeof item.speedKmh === 'number') {
         metaParts.push(formatSpeedWithUnit(item.speedKmh, distanceUnit));
       }
+      if (typeof item.accuracyMeters === 'number') {
+        metaParts.push(`±${Math.round(item.accuracyMeters)}m`);
+      }
       if (item.lastUpdatedAt) {
         metaParts.push(formatUtcToLocalTimestamp(item.lastUpdatedAt, language));
       }
@@ -576,6 +684,7 @@ export function GoogleLiveTrackMap({
         destination: item.destination,
         current: item.current,
         gpsBadgeText: item.gpsBadgeText,
+        accuracyMeters: item.accuracyMeters,
       };
     });
   }, [items, publicMode, distanceUnit, language, selectedItem]);
@@ -671,6 +780,8 @@ export function GoogleLiveTrackMap({
           className="w-full h-full min-h-[300px]"
         >
           <MapBoundsFitter items={items} selectedId={selectedId} />
+          <AccuracyCircleOverlay item={selectedItem} />
+          <LiveDriverCenterControl item={selectedItem} />
           <GeofenceCircleOverlays geofences={geofences} />
           <RouteHistoryPolylineOverlay points={routeHistory} />
           <GoogleRouteOverlay

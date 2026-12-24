@@ -623,12 +623,13 @@ async function runTests() {
     });
   });
 
-  // 11. Service worker prevents duplicates and validates same-origin navigation
+  // 11. Service worker prevents duplicates (while surfacing urgent driver GPS consent requests) and validates same-origin navigation
   await test('11. firebase-messaging-sw.js guards against duplicates and validates same-origin routes', () => {
     const swSrc = fs.readFileSync('public/firebase-messaging-sw.js', 'utf8');
     assert.ok(swSrc.includes('if (payload && payload.notification)'));
-    assert.ok(swSrc.includes('if (hasFocusedClient)'));
-    assert.ok(swSrc.includes('renotify: false'));
+    assert.ok(swSrc.includes('if (hasFocusedClient && !isDriverConsentReq)'));
+    assert.ok(swSrc.includes('renotify: isDriverConsentReq'));
+    assert.ok(swSrc.includes('requireInteraction: isDriverConsentReq'));
     assert.ok(swSrc.includes('u.origin !== self.location.origin'));
   });
 

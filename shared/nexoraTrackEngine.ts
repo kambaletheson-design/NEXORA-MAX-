@@ -438,12 +438,12 @@ export function sanitizePublicShipmentRecord(params: {
   }
   record.vehicleOperationalStatus = deriveVehicleOperationalStatus({
     shipmentStatus: normalizedStatus,
-    liveGpsEnabled: shipment.liveGpsEnabled,
-    gpsConsentGranted: shipment.gpsConsentGranted,
-    lastGpsUpdateAt: shipment.lastGpsUpdateAt,
-    hasCurrentCoords: hasCoords,
-    speedKmh: shipment.gpsSpeedKmh,
-    accuracyMeters: shipment.gpsAccuracyMeters,
+    liveGpsEnabled: isPrivacyLocked ? false : shipment.liveGpsEnabled,
+    gpsConsentGranted: consentInactive ? false : shipment.gpsConsentGranted,
+    lastGpsUpdateAt: isPrivacyLocked ? undefined : shipment.lastGpsUpdateAt,
+    hasCurrentCoords: isPrivacyLocked ? false : hasCoords,
+    speedKmh: isPrivacyLocked ? undefined : shipment.gpsSpeedKmh,
+    accuracyMeters: isPrivacyLocked ? undefined : shipment.gpsAccuracyMeters,
     nowMs: params.nowMs,
     staleThresholdSec: params.staleThresholdSec,
   });

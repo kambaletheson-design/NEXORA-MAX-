@@ -1797,6 +1797,7 @@ export function LogisticsPage() {
             <TransitRouteMap
               shipments={branchScopedShipments}
               trackingLogs={trackingLogs}
+              liveLocations={liveLocations}
               vehicles={vehicles}
               trips={vehicleTrips}
               geofences={geofences}

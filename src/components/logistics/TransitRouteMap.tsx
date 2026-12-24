@@ -39,6 +39,7 @@ import type {
   DeliveryTrackingLog,
   GeofenceZone,
   GpsDistanceUnit,
+  LiveLocationRecord,
   Shipment,
   Vehicle,
   VehicleOperationalStatus,
@@ -50,11 +51,16 @@ interface MappedShipmentEntry {
   coords: ResolvedShipmentCoordinates;
   operationalStatus: VehicleOperationalStatus;
   directKm: number | null;
+  effectiveLastGpsAt?: string;
+  effectiveSpeedKmh?: number;
+  effectiveAccuracyMeters?: number;
+  liveLocationActive: boolean;
 }
 
 interface TransitRouteMapProps {
   shipments: Shipment[];
   trackingLogs: DeliveryTrackingLog[];
+  liveLocations?: LiveLocationRecord[];
   vehicles?: Vehicle[];
   trips?: VehicleTrip[];
   geofences?: GeofenceZone[];
@@ -83,6 +89,7 @@ function opStatusBadgeClass(status: VehicleOperationalStatus): string {
 export function TransitRouteMap({
   shipments,
   trackingLogs,
+  liveLocations = [],
   vehicles = [],
   trips = [],
   geofences = [],
@@ -102,27 +109,106 @@ export function TransitRouteMap({
   const [routeHistory, setRouteHistory] = useState<RouteHistoryPoint[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // Tick every 15s so stale GPS / lost signal status updates automatically without waiting for a reload
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const liveLocationByShipmentId = useMemo(() => {
+    const map = new Map<string, LiveLocationRecord>();
+    for (const loc of liveLocations) {
+      if (
+        !loc.consentGranted ||
+        typeof loc.lat !== 'number' ||
+        typeof loc.lng !== 'number' ||
+        !Number.isFinite(loc.lat) ||
+        !Number.isFinite(loc.lng) ||
+        (Math.abs(loc.lat) < 0.0001 && Math.abs(loc.lng) < 0.0001)
+      ) {
+        continue;
+      }
+      if (loc.shipmentId) {
+        const existing = map.get(loc.shipmentId);
+        const existingMs = existing ? Date.parse(existing.timestampUtc || '') || 0 : 0;
+        const incomingMs = Date.parse(loc.timestampUtc || '') || 0;
+        if (!existing || incomingMs >= existingMs) {
+          map.set(loc.shipmentId, loc);
+        }
+      }
+    }
+    return map;
+  }, [liveLocations]);
 
   const analyzed = useMemo(() => {
     const withCoords: MappedShipmentEntry[] = [];
     const withoutCoords: Shipment[] = [];
 
     shipments.forEach((shipment) => {
-      const coords = resolveShipmentCoordinates(shipment, trackingLogs);
+      const baseCoords = resolveShipmentCoordinates(shipment, trackingLogs);
+      const consentRevokedOrDeclined =
+        shipment.driverConsentStatus === 'declined' || shipment.driverConsentStatus === 'revoked';
+      const normStatus = normalizeShipmentStatus(shipment.status);
+      const isTerminal =
+        normStatus === 'delivered' || normStatus === 'returned' || normStatus === 'cancelled';
+
+      const liveLoc =
+        !consentRevokedOrDeclined && !isTerminal
+          ? liveLocationByShipmentId.get(shipment.id)
+          : undefined;
+      const shipmentGpsMs = Date.parse(shipment.lastGpsUpdateAt || '') || 0;
+      const liveLocMs = liveLoc ? Date.parse(liveLoc.timestampUtc || '') || 0 : 0;
+      const useLiveLoc = Boolean(liveLoc && liveLocMs >= shipmentGpsMs);
+
+      const coords: ResolvedShipmentCoordinates = useLiveLoc && liveLoc
+        ? {
+            ...baseCoords,
+            current: { lat: liveLoc.lat, lng: liveLoc.lng },
+            currentSource: 'shipment',
+          }
+        : baseCoords;
+
+      const effectiveLastGpsAt = useLiveLoc && liveLoc
+        ? liveLoc.timestampUtc
+        : shipment.lastGpsUpdateAt;
+      const effectiveSpeedKmh = useLiveLoc && liveLoc && typeof liveLoc.speedKmh === 'number'
+        ? liveLoc.speedKmh
+        : shipment.gpsSpeedKmh;
+      const effectiveAccuracyMeters =
+        useLiveLoc && liveLoc && typeof liveLoc.accuracyMeters === 'number'
+          ? liveLoc.accuracyMeters
+          : shipment.gpsAccuracyMeters;
+      const effectiveConsent = Boolean(
+        !consentRevokedOrDeclined && (shipment.gpsConsentGranted || (useLiveLoc && liveLoc?.consentGranted)),
+      );
+      const effectiveLiveEnabled = Boolean(
+        !consentRevokedOrDeclined &&
+          !isTerminal &&
+          (shipment.liveGpsEnabled || (useLiveLoc && liveLoc?.signalHealth === 'live')),
+      );
+
       if (hasAnyCoordinate(coords)) {
         const opStatus = deriveVehicleOperationalStatus({
           shipmentStatus: shipment.status,
-          liveGpsEnabled: shipment.liveGpsEnabled,
-          gpsConsentGranted: shipment.gpsConsentGranted,
-          lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+          liveGpsEnabled: effectiveLiveEnabled,
+          gpsConsentGranted: effectiveConsent,
+          lastGpsUpdateAt: effectiveLastGpsAt,
           hasCurrentCoords: Boolean(coords.current),
-          speedKmh: shipment.gpsSpeedKmh,
+          speedKmh: effectiveSpeedKmh,
+          accuracyMeters: effectiveAccuracyMeters,
+          nowMs,
         });
         withCoords.push({
           shipment,
           coords,
           operationalStatus: opStatus,
           directKm: computeDirectCorridorKm(coords),
+          effectiveLastGpsAt,
+          effectiveSpeedKmh,
+          effectiveAccuracyMeters,
+          liveLocationActive: effectiveLiveEnabled,
         });
       } else if (shipment.status !== 'cancelled' && shipment.status !== 'returned') {
         withoutCoords.push(shipment);
@@ -130,7 +216,7 @@ export function TransitRouteMap({
     });
 
     return { withCoords, withoutCoords };
-  }, [shipments, trackingLogs]);
+  }, [shipments, trackingLogs, liveLocationByShipmentId, nowMs]);
 
   const displayedEntries = useMemo(() => {
     if (filterMode === 'all') return analyzed.withCoords;
@@ -236,17 +322,32 @@ export function TransitRouteMap({
 
   const mapItems = useMemo<LiveMapItem[]>(() => {
     const items: LiveMapItem[] = displayedEntries.map((entry) => {
-      const { shipment, coords, operationalStatus } = entry;
+      const {
+        shipment,
+        coords,
+        operationalStatus,
+        effectiveLastGpsAt,
+        effectiveSpeedKmh,
+        effectiveAccuracyMeters,
+        liveLocationActive,
+      } = entry;
       const isFocused = focusedEntry?.shipment.id === shipment.id;
       const statusMeta = getStatusMeta(shipment.status);
       const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
       const gpsEval = evaluateGpsSignal({
-        liveGpsEnabled: shipment.liveGpsEnabled,
-        gpsConsentGranted: shipment.gpsConsentGranted,
-        lastGpsUpdateAt: shipment.lastGpsUpdateAt,
-        hasCurrentCoords: coords.currentSource === 'shipment',
+        liveGpsEnabled: liveLocationActive,
+        gpsConsentGranted: Boolean(
+          shipment.driverConsentStatus !== 'declined' &&
+            shipment.driverConsentStatus !== 'revoked' &&
+            (shipment.gpsConsentGranted || liveLocationActive),
+        ),
+        lastGpsUpdateAt: effectiveLastGpsAt,
+        hasCurrentCoords: Boolean(coords.current),
+        nowMs,
         staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
       });
+      const poorAccuracy =
+        typeof effectiveAccuracyMeters === 'number' && effectiveAccuracyMeters > 250;
 
       return {
         id: shipment.id,
@@ -256,11 +357,17 @@ export function TransitRouteMap({
         routeLabel: `${shipment.origin} → ${shipment.destination}`,
         subtitle: shipment.latestLocation || shipment.origin,
         vehicleReg: shipment.vehicleReg,
-        speedKmh: shipment.gpsSpeedKmh,
-        lastUpdatedAt: shipment.lastGpsUpdateAt,
-        gpsBadgeText: gpsEval.isLive
-          ? t('logistics.nx.liveGpsBadge')
-          : t('logistics.checkpointLabel'),
+        speedKmh: effectiveSpeedKmh,
+        accuracyMeters: effectiveAccuracyMeters,
+        lastUpdatedAt: effectiveLastGpsAt,
+        gpsBadgeText:
+          gpsEval.isLive && !poorAccuracy
+            ? t('logistics.nx.liveGpsBadge')
+            : poorAccuracy
+              ? `Low GPS (±${Math.round(effectiveAccuracyMeters!)}m)`
+              : gpsEval.reason === 'stale'
+                ? t('logistics.nx.staleGpsBadge', { defaultValue: 'Stale GPS' })
+                : t('logistics.checkpointLabel'),
         isSelected: isFocused,
         origin: coords.origin,
         destination: coords.destination,
@@ -306,7 +413,7 @@ export function TransitRouteMap({
     }
 
     return items;
-  }, [displayedEntries, focusedEntry, i18n.language, t, trips, vehicles]);
+  }, [displayedEntries, focusedEntry, i18n.language, nowMs, t, trips, vehicles]);
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
@@ -488,15 +595,28 @@ export function TransitRouteMap({
             </div>
 
             {displayedEntries.map((entry) => {
-              const { shipment, coords, directKm, operationalStatus } = entry;
+              const {
+                shipment,
+                coords,
+                directKm,
+                operationalStatus,
+                effectiveLastGpsAt,
+                effectiveAccuracyMeters,
+                liveLocationActive,
+              } = entry;
               const isSelected = selectedShipmentId === shipment.id;
               const statusMeta = getStatusMeta(shipment.status);
               const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
               const gpsEval = evaluateGpsSignal({
-                liveGpsEnabled: shipment.liveGpsEnabled,
-                gpsConsentGranted: shipment.gpsConsentGranted,
-                lastGpsUpdateAt: shipment.lastGpsUpdateAt,
-                hasCurrentCoords: coords.currentSource === 'shipment',
+                liveGpsEnabled: liveLocationActive,
+                gpsConsentGranted: Boolean(
+                  shipment.driverConsentStatus !== 'declined' &&
+                    shipment.driverConsentStatus !== 'revoked' &&
+                    (shipment.gpsConsentGranted || liveLocationActive),
+                ),
+                lastGpsUpdateAt: effectiveLastGpsAt,
+                hasCurrentCoords: Boolean(coords.current),
+                nowMs,
                 staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
               });
 
@@ -555,18 +675,32 @@ export function TransitRouteMap({
                       </span>
                     )}
                   </div>
+                  {(effectiveLastGpsAt || typeof effectiveAccuracyMeters === 'number') && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
+                      <span>
+                        {effectiveLastGpsAt
+                          ? `${t('trackPublic.lastUpdatedLabel')}: ${formatUtcToLocalTimestamp(effectiveLastGpsAt, i18n.language)}`
+                          : ''}
+                      </span>
+                      {typeof effectiveAccuracyMeters === 'number' && (
+                        <span className={effectiveAccuracyMeters > 250 ? 'text-amber-600 font-semibold' : ''}>
+                          ±{Math.round(effectiveAccuracyMeters)}m
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
                     {(() => {
                       const dStatus = deriveTrackingDisplayStatus({
                         shipmentStatus: shipment.status,
                         driverConsentStatus: shipment.driverConsentStatus,
-                        gpsConsentGranted: shipment.gpsConsentGranted,
-                        liveGpsEnabled: shipment.liveGpsEnabled,
+                        gpsConsentGranted: shipment.gpsConsentGranted || liveLocationActive,
+                        liveGpsEnabled: liveLocationActive,
                         trackingSessionStatus: shipment.trackingSessionStatus,
                         hasAssignedDriver: Boolean(shipment.assignedDriverUid || shipment.assignedDriverEmail),
                         isGpsSignalFresh: gpsEval.isLive,
-                        hasCurrentCoords: coords.currentSource === 'shipment' || coords.currentSource === 'tracking_log',
-                        lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+                        hasCurrentCoords: Boolean(coords.current),
+                        lastGpsUpdateAt: effectiveLastGpsAt,
                       });
                       const info = getTrackingDisplayStatusLabel(dStatus, i18n.language);
                       return (
