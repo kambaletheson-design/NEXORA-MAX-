@@ -175,7 +175,7 @@ function canUseBrowserPersistentCache(): boolean {
 function initResilientFirestore(): Firestore {
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const baseSettings: FirestoreSettings = {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
     };
 
     if (canUseBrowserPersistentCache()) {
@@ -370,11 +370,15 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
       }
 
       if (attempt < maxAttempts) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await new Promise((resolve) => setTimeout(resolve, 4000));
         continue;
       }
 
-      logDevError('testFirestoreConnection', 'Please check your Firebase configuration.');
+      if (message.toLowerCase().includes('the client is offline')) {
+        logDevError('testFirestoreConnection', 'Please check your Firebase configuration.');
+      } else {
+        logDevWarn('testFirestoreConnection', `Transient Firestore connectivity issue: ${message}`);
+      }
       return { ok: false, error: message };
     }
   }
@@ -382,13 +386,17 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
   return { ok: false, error: 'offline' };
 }
 
-if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+if (typeof window !== 'undefined') {
   const scheduleCheck = () => {
-    void testFirestoreConnection();
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void testFirestoreConnection();
+    }
   };
-  if ('requestIdleCallback' in window && typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(scheduleCheck, { timeout: 4000 });
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    window.addEventListener('online', scheduleCheck, { once: true });
+  } else if ('requestIdleCallback' in window && typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(scheduleCheck, { timeout: 5000 });
   } else {
-    window.setTimeout(scheduleCheck, 2500);
+    window.setTimeout(scheduleCheck, 3500);
   }
 }
