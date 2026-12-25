@@ -365,9 +365,10 @@ function runCompanyManagementTests() {
     assert.equal(ownerScope.accessScope, 'company');
   });
 
-  test('10b. firestore.rules enforces company_departments, anti-self-verification, and anti-escalation', () => {
+  test('10b. firestore.rules enforces company_departments, audit_logs entityType, anti-self-verification, and anti-escalation', () => {
     const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     assert.ok(rules.includes('match /company_departments/{departmentId}'), 'Missing company_departments rule');
+    assert.ok(rules.includes("'company_department'"), 'Missing company_department in audit_logs entityType allowlist');
     assert.ok(rules.includes('function isValidAssignableRole('), 'Missing assignable role helper');
     assert.ok(rules.includes('function isValidCompanyFields('), 'Missing company field allowlist helper');
     assert.ok(rules.includes('companyVerificationStatus'), 'Missing verification status rule check');

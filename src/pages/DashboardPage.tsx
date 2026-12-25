@@ -10,6 +10,7 @@ import {
   BadgeDollarSign,
   BarChart3,
   Boxes,
+  Building2,
   FileText,
   Home,
   Layers,
@@ -35,6 +36,10 @@ import {
   checkWeeklyReportingRollover,
   resolveWeeklyCycleTimezone,
 } from '../../shared/weeklyCycleEngine';
+import {
+  canAccessCompanyManagement,
+  isCompanyWorkspace,
+} from '../../shared/companyEngine';
 import { BusinessInfoCenter } from '../components/dashboard/BusinessInfoCenter';
 import { GrowthEngineCard } from '../components/dashboard/GrowthEngineCard';
 import { WeeklyTopProductsCard } from '../components/dashboard/WeeklyTopProductsCard';
@@ -82,11 +87,13 @@ export function DashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     user,
+    isAdmin,
     profile,
     businesses,
     activeBusiness,
     isActiveBusinessOwner,
     activeBusinessRole,
+    activeBusinessPermissions,
     canAccessModule,
     regionalFormat,
     fmtMoney,
@@ -338,6 +345,15 @@ export function DashboardPage() {
   const growthRadarPlanCode = (activeBusiness.subscriptionPlan || 'free').toLowerCase();
   const growthRadarPlanLabel =
     growthRadarPlanCode.charAt(0).toUpperCase() + growthRadarPlanCode.slice(1);
+
+  const isCompanyMode = isCompanyWorkspace(activeBusiness);
+  const showCompanyDashboardEntry = canAccessCompanyManagement({
+    business: activeBusiness,
+    role: activeBusinessRole,
+    permissions: activeBusinessPermissions,
+    isPlatformAdmin: isAdmin,
+  });
+  const showCompanySetupEntry = !isCompanyMode && isActiveBusinessOwner;
 
   const isTrendUp = todaySparklineData.pctDelta !== null && todaySparklineData.pctDelta >= 0;
   const isTrendDown = todaySparklineData.pctDelta !== null && todaySparklineData.pctDelta < 0;
@@ -593,6 +609,61 @@ export function DashboardPage() {
               <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
             </span>
           </section>
+
+          {/* COMPANY MANAGEMENT ENTRY (Visible to authorized company users & business owners only; preserves existing cards above) */}
+          {(showCompanyDashboardEntry || showCompanySetupEntry) && (
+            <section
+              aria-label={
+                showCompanyDashboardEntry
+                  ? t('company.dashboardEntryTitle')
+                  : t('company.dashboardSetupTitle')
+              }
+              onClick={() => navigate('/company')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  navigate('/company');
+                }
+              }}
+              className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-[20px] p-3.5 sm:p-4 shadow-[0_2px_12px_rgba(16,27,53,0.04)] flex items-center justify-between gap-3 cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-700 active:scale-[0.99] transition-all"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/70 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Building2 className="w-5 h-5" strokeWidth={2.2} aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h2 className="text-[14px] sm:text-base font-display font-bold text-[#101B35] dark:text-white leading-tight truncate">
+                      {showCompanyDashboardEntry
+                        ? t('company.dashboardEntryTitle')
+                        : t('company.dashboardSetupTitle')}
+                    </h2>
+                    {showCompanyDashboardEntry && activeBusiness.companyVerificationStatus && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                        {t(`company.profile.statuses.${activeBusiness.companyVerificationStatus}`)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    {showCompanyDashboardEntry
+                      ? t('company.dashboardEntrySubtitle')
+                      : t('company.dashboardSetupSubtitle')}
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[40px] rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-xs font-semibold whitespace-nowrap shrink-0">
+                <span>
+                  {showCompanyDashboardEntry
+                    ? t('company.openDashboardBtn')
+                    : t('company.setupCompanyBtn')}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+              </span>
+            </section>
+          )}
         </div>
       ) : (
         /* PRESERVED FULL ANALYTICS & LEDGER DASHBOARD VIEW */
@@ -684,6 +755,21 @@ export function DashboardPage() {
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>{t('multiBusiness.addNewBtn')}</span>
               </button>
+
+              {(showCompanyDashboardEntry || showCompanySetupEntry) && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/company')}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/40 transition-colors"
+                >
+                  <Building2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {showCompanyDashboardEntry
+                      ? t('company.dashboardEntryTitle')
+                      : t('company.dashboardSetupTitle')}
+                  </span>
+                </button>
+              )}
 
               {businesses.length > 1 && (
                 <button

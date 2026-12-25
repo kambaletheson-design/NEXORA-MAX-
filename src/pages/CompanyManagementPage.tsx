@@ -32,6 +32,7 @@ import {
   submitCompanyVerificationRequestAtomic,
   subscribeBusinessBranches,
   subscribeCompanyDepartments,
+  switchBusinessEntityTypeAtomic,
   toggleBranchStatusAtomic,
   toggleDepartmentStatusAtomic,
   updateCompanyProfileAtomic,
@@ -83,10 +84,14 @@ export function CompanyManagementPage() {
     user,
     profile,
     isAdmin,
+    businesses,
+    businessesLoaded,
     activeBusiness,
+    isActiveBusinessOwner,
     activeBusinessRole,
     activeBusinessPermissions,
     activeMembership,
+    switchBusiness,
     sales,
     expenses,
     debts,
@@ -290,6 +295,119 @@ export function CompanyManagementPage() {
         .slice(0, 10),
     [auditLogs, bizId],
   );
+
+  const existingCompanyWorkspaces = useMemo(
+    () =>
+      businesses.filter(
+        (b) => b.id !== bizId && isCompanyWorkspace(b),
+      ),
+    [businesses, bizId],
+  );
+
+  const handleEnableCompanyMode = async () => {
+    if (!activeBusiness || !user || !isActiveBusinessOwner) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await switchBusinessEntityTypeAtomic({
+        business: activeBusiness,
+        nextType: 'company',
+        actorUid: user.uid,
+      });
+      setNotice(t('company.switchSuccessMsg'));
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err, { language }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!businessesLoaded) {
+    return (
+      <div className="max-w-lg mx-auto my-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center">
+        <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#079B87] border-t-transparent animate-spin" />
+      </div>
+    );
+  }
+
+  if (activeBusiness && !isCompanyWorkspace(activeBusiness) && isActiveBusinessOwner) {
+    return (
+      <div className="max-w-xl mx-auto my-8 sm:my-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-5 shadow-xs">
+        <div className="flex items-start gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <Building2 className="w-6 h-6" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-display font-bold text-[#101B35] dark:text-white">
+              {t('company.setupOwnerTitle')}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+              {t('company.setupOwnerBody')}
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs text-slate-700 dark:text-slate-200">
+          <div className="font-semibold text-[#101B35] dark:text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#079B87] shrink-0" />
+            <span>{activeBusiness.name}</span>
+          </div>
+          <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+            {t('company.preserveDataNote')}
+          </p>
+        </div>
+
+        {error && (
+          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-xs text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
+
+        {existingCompanyWorkspaces.length > 0 && (
+          <div className="rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 p-4 space-y-2.5">
+            <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
+              {t('company.switchExistingCompanyPrompt')}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {existingCompanyWorkspaces.map((comp) => (
+                <button
+                  key={comp.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void switchBusiness(comp.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 text-xs font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100/60 dark:hover:bg-teal-900/40 transition-colors"
+                >
+                  <Building2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('company.switchToExistingCompanyBtn', { name: comp.name })}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => navigate('/dashboard')}
+            className="px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            {t('company.backBtn')}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleEnableCompanyMode()}
+            className="inline-flex items-center gap-2 px-5 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+          >
+            <Building2 className="w-4 h-4 shrink-0" />
+            <span>{busy ? t('company.enablingCompanyBtn') : t('company.enableCompanyConfirmBtn')}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!activeBusiness || !hasCompanyAccess) {
     return (

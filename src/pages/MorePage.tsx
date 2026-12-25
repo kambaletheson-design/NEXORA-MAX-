@@ -51,6 +51,10 @@ import { CreateBusinessModal } from '../components/business/CreateBusinessModal'
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
 import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { buildNexoraConnectUrl } from '../../shared/messagingEngine';
+import {
+  canAccessCompanyManagement,
+  isCompanyWorkspace,
+} from '../../shared/companyEngine';
 import type { BusinessModulePermission } from '../types/domain';
 
 interface MoreItem {
@@ -73,12 +77,32 @@ interface MoreCategory {
 export function MorePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { profile, businesses, activeBusiness, canAccessModule, logout, language, messagingUnreadCount } = useAuth();
+  const {
+    profile,
+    isAdmin,
+    businesses,
+    activeBusiness,
+    isActiveBusinessOwner,
+    activeBusinessRole,
+    activeBusinessPermissions,
+    canAccessModule,
+    logout,
+    language,
+    messagingUnreadCount,
+  } = useAuth();
   const aiStatus = useAiAvailability();
   const [search, setSearch] = useState('');
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
+
+  const showCompanyItem =
+    canAccessCompanyManagement({
+      business: activeBusiness,
+      role: activeBusinessRole,
+      permissions: activeBusinessPermissions,
+      isPlatformAdmin: isAdmin,
+    }) || (!isCompanyWorkspace(activeBusiness) && isActiveBusinessOwner);
 
   const categories: MoreCategory[] = useMemo(
     () => [
@@ -86,6 +110,9 @@ export function MorePage() {
         id: 'business',
         title: t('more.categories.business'),
         items: [
+          ...(showCompanyItem
+            ? [{ id: 'company', label: t('company.navLabel'), to: '/company', icon: Building2, module: 'settings' as ModuleKey }]
+            : []),
           { id: 'crm', label: t('more.items.crm'), to: '/crm', icon: UserCheck, module: 'customers', perm: 'customers' },
           { id: 'purchases', label: t('more.items.purchases'), to: '/purchases', icon: ShoppingBag, module: 'finance', perm: 'finance' },
           { id: 'suppliers', label: t('more.items.suppliers'), to: '/partners?tab=suppliers', icon: Building2, module: 'customers', perm: 'customers' },
