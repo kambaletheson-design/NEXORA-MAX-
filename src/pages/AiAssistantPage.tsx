@@ -72,9 +72,19 @@ import {
   stopSpeakingBusinessText,
 } from '../components/ai/VoiceAssistantControls';
 import { computeBusinessBrainSnapshot } from '../../shared/businessBrainEngine';
+import {
+  buildAiCompanyScopeContext,
+  isCompanyWorkspace,
+} from '../../shared/companyEngine';
+import {
+  subscribeBusinessBranches,
+  subscribeCompanyDepartments,
+} from '../services/companyService';
 import type {
   AiConversation,
   AiReportType,
+  CompanyBranch,
+  CompanyDepartment,
   DateRangePreset,
   SecurityAlertRecord,
   StockMovementRecord,
@@ -104,6 +114,9 @@ export function AiAssistantPage() {
     user,
     businesses,
     activeBusiness,
+    activeBusinessRole,
+    activeBusinessPermissions,
+    activeMembership,
     switchBusiness,
     fmtMoney,
     fmtNum,
@@ -158,6 +171,22 @@ export function AiAssistantPage() {
   // Live security & stock movement subscriptions for Fraud AI & Smart Inventory
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertRecord[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovementRecord[]>([]);
+  const [companyBranches, setCompanyBranches] = useState<CompanyBranch[]>([]);
+  const [companyDepartments, setCompanyDepartments] = useState<CompanyDepartment[]>([]);
+
+  useEffect(() => {
+    if (!activeBusiness?.id || !isCompanyWorkspace(activeBusiness)) {
+      setCompanyBranches([]);
+      setCompanyDepartments([]);
+      return;
+    }
+    const unsubBranches = subscribeBusinessBranches(activeBusiness.id, setCompanyBranches);
+    const unsubDepts = subscribeCompanyDepartments(activeBusiness.id, setCompanyDepartments);
+    return () => {
+      unsubBranches();
+      unsubDepts();
+    };
+  }, [activeBusiness?.id, activeBusiness?.businessEntityType]);
 
   // Interactive AI Chat state backed by Firestore ai_conversations (owner-private)
   const [chatInput, setChatInput] = useState('');
@@ -352,7 +381,7 @@ export function AiAssistantPage() {
 
   const buildGroundedSnapshot = () => {
     if (!activeBusiness) return {};
-    return buildBusinessAiSnapshot(activeBusiness, analytics, range, {
+    const baseSnapshot = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
       farms,
       crops,
       harvests,
@@ -372,6 +401,18 @@ export function AiAssistantPage() {
       smartAlertEvaluation,
       todayDate: todayBizDate,
     });
+    const companyScope = buildAiCompanyScopeContext({
+      business: activeBusiness,
+      role: activeBusinessRole,
+      membership: activeMembership,
+      permissions: activeBusinessPermissions,
+      branches: companyBranches,
+      departments: companyDepartments,
+    });
+    return {
+      ...baseSnapshot,
+      companyScope,
+    };
   };
 
   const handleSelectConversation = async (conv: AiConversation) => {

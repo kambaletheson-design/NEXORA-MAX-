@@ -6,6 +6,7 @@ import {
   Bell,
   Bot,
   Boxes,
+  Building2,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -63,6 +64,7 @@ import { BusinessSwitcherModal } from '../business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../business/MultiBusinessOverviewModal';
 import { buildNexoraConnectUrl } from '../../../shared/messagingEngine';
+import { canAccessCompanyManagement } from '../../../shared/companyEngine';
 import { getModuleTheme, type ModuleKey } from '../../lib/moduleTheme';
 import type {
   BusinessModulePermission,
@@ -87,6 +89,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     privateInfo,
     businesses,
     activeBusiness,
+    activeBusinessRole,
+    activeBusinessPermissions,
     canAccessModule,
     pendingBusinessInvites,
     acceptPendingInvite,
@@ -333,6 +337,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         location.pathname.startsWith('/alerts') ||
         location.pathname.startsWith('/notifications'),
     },
+    ...(canAccessCompanyManagement({
+      business: activeBusiness,
+      role: activeBusinessRole,
+      permissions: activeBusinessPermissions,
+      isPlatformAdmin: isAdmin,
+    })
+      ? [{
+          id: 'company',
+          to: '/company',
+          label: t('company.navLabel'),
+          icon: Building2,
+          module: 'settings' as ModuleKey,
+          isActive: location.pathname.startsWith('/company'),
+        }]
+      : []),
     {
       id: 'settings',
       to: '/settings',

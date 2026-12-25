@@ -29,6 +29,7 @@ import { NotificationPreferences } from '../components/ui/NotificationPreference
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessStaffSection } from '../components/business/BusinessStaffSection';
+import { CompanyManagementCard } from '../components/business/CompanyManagementCard';
 import { ReferralInviteCard } from '../components/settings/ReferralInviteCard';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { formatLiveTimezoneClock } from '../lib/format';
@@ -1127,6 +1128,9 @@ export function ProfileSettingsPage() {
           </div>
         </form>
       </div>
+
+      {/* Business Type & Company Management */}
+      <CompanyManagementCard />
 
       {/* Multi-Business Team & Permissions */}
       <BusinessStaffSection />

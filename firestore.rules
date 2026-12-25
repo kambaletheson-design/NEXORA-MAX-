@@ -263,6 +263,56 @@ service cloud.firestore {
         && perms.reports is bool && perms.logistics is bool && perms.ai is bool && perms.settings is bool;
     }
 
+    function isValidMemberRole(r) {
+      return r in [
+        'owner', 'company_admin', 'general_manager', 'branch_manager',
+        'sales_manager', 'inventory_manager', 'logistics_manager', 'employee',
+        'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer'
+      ];
+    }
+
+    function isValidAssignableRole(r) {
+      return r in [
+        'company_admin', 'general_manager', 'branch_manager',
+        'sales_manager', 'inventory_manager', 'logistics_manager', 'employee',
+        'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer'
+      ];
+    }
+
+    function isValidCompanyFields(d) {
+      return (!('businessEntityType' in d) || d.businessEntityType in ['individual', 'company'])
+        && (!('companyId' in d) || isValidId(d.companyId))
+        && (!('legalName' in d) || isStr(d.legalName, 0, 160))
+        && (!('tradingName' in d) || isStr(d.tradingName, 0, 120))
+        && (!('companyDescription' in d) || isStr(d.companyDescription, 0, 1200))
+        && (!('region' in d) || isStr(d.region, 0, 100))
+        && (!('address' in d) || isStr(d.address, 0, 220))
+        && (!('officialEmail' in d) || isStr(d.officialEmail, 0, 254))
+        && (!('officialPhone' in d) || isStr(d.officialPhone, 0, 40))
+        && (!('website' in d) || isStr(d.website, 0, 240))
+        && (!('registrationNumber' in d) || isStr(d.registrationNumber, 0, 80))
+        && (!('taxId' in d) || isStr(d.taxId, 0, 80))
+        && (!('companyVerificationStatus' in d) || d.companyVerificationStatus in ['unverified', 'pending_review', 'verified', 'rejected'])
+        && (!('verificationSubmittedAtIso' in d) || isStr(d.verificationSubmittedAtIso, 0, 40))
+        && (!('verificationEvidenceUrl' in d) || isStr(d.verificationEvidenceUrl, 0, 1500))
+        && (!('verificationNotes' in d) || isStr(d.verificationNotes, 0, 500));
+    }
+
+    function isValidCompanyDepartment(data, departmentId) {
+      return data.keys().hasAll(['id', 'businessId', 'companyId', 'ownerId', 'createdBy', 'name', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'companyId', 'ownerId', 'createdBy', 'name', 'code', 'description', 'branchId', 'branchName', 'managerName', 'managerUid', 'status', 'createdAt', 'updatedAt'])
+        && data.id == departmentId && isValidCompositeId(departmentId)
+        && isValidId(data.businessId) && isValidId(data.companyId)
+        && isStr(data.name, 2, 100)
+        && (!('code' in data) || isStr(data.code, 0, 24))
+        && (!('description' in data) || isStr(data.description, 0, 400))
+        && (!('branchId' in data) || isStr(data.branchId, 0, 260))
+        && (!('branchName' in data) || isStr(data.branchName, 0, 120))
+        && (!('managerName' in data) || isStr(data.managerName, 0, 120))
+        && (!('managerUid' in data) || isStr(data.managerUid, 0, 128))
+        && data.status in ['active', 'inactive'];
+    }
+
     function isValidShipmentStatus(status) {
       return status in [
         'pending', 'in_transit', 'delivered', 'cancelled', 'shipment_created',
@@ -274,7 +324,7 @@ service cloud.firestore {
 
     function isValidSaleCreate(saleId) {
       return isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'companyId', 'branchId', 'departmentId', 'createdAt', 'updatedAt'])
         && incoming().id == saleId && isValidId(saleId)
         && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
         && isNum(incoming().totalAmount) && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().totalAmount
@@ -303,13 +353,14 @@ service cloud.firestore {
 
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['id', 'name', 'industry', 'country', 'currency', 'taxRate', 'lowStockThreshold', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'businessEntityType', 'companyId', 'legalName', 'tradingName', 'companyDescription', 'region', 'address', 'officialEmail', 'officialPhone', 'website', 'registrationNumber', 'taxId', 'companyVerificationStatus', 'verificationSubmittedAtIso', 'verificationEvidenceUrl', 'verificationNotes', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
         && data.id == businessId && isValidId(businessId)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && isSupportedCurrency(data.currency)
         && (data.taxRate is int || data.taxRate is float) && data.taxRate >= 0 && data.taxRate <= 100
         && data.lowStockThreshold is int && data.lowStockThreshold >= 0
         && (!('status' in data) || data.status in ['active', 'inactive', 'archived'])
+        && isValidCompanyFields(data)
         && data.subscriptionPlan in ['free', 'starter', 'professional', 'enterprise']
         && data.subscriptionStatus in ['active', 'trialing', 'past_due'];
     }
@@ -428,8 +479,9 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().subscriptionPlan == 'free'
         && incoming().subscriptionStatus == 'active'
+        && (!('companyVerificationStatus' in incoming()) || incoming().companyVerificationStatus == 'unverified')
         && tsNow();
-      allow update: if isVerifiedUser() && (
+      allow update: if isVerifiedUser() && isValidBusiness(incoming(), businessId) && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'settings'))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId
@@ -438,7 +490,13 @@ service cloud.firestore {
           && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 120
           && isSupportedCurrency(incoming().currency)
           && incoming().get('status', 'active') in ['active', 'inactive', 'archived']
-          && diffOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
+          // Only owner can switch businessEntityType; non-admins can NEVER self-verify
+          && (incoming().get('businessEntityType', 'individual') == existing().get('businessEntityType', 'individual') || existing().ownerId == request.auth.uid)
+          && (
+            incoming().get('companyVerificationStatus', 'unverified') == existing().get('companyVerificationStatus', 'unverified')
+            || incoming().get('companyVerificationStatus', 'unverified') in ['unverified', 'pending_review']
+          )
+          && diffOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'businessEntityType', 'companyId', 'legalName', 'tradingName', 'companyDescription', 'region', 'address', 'officialEmail', 'officialPhone', 'website', 'registrationNumber', 'taxId', 'companyVerificationStatus', 'verificationSubmittedAtIso', 'verificationEvidenceUrl', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -472,25 +530,30 @@ service cloud.firestore {
     }
 
     match /business_members/{memberId} {
-      allow read: if isSignedIn() && (resource == null || resource.data.memberUid == request.auth.uid || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'settings') || isAdminCore());
+      allow read: if isSignedIn() && (resource == null || resource.data.memberUid == request.auth.uid || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'settings') || isActiveBusinessMember(resource.data.businessId) || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'memberUid', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'inviteId', 'joinedAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'companyId', 'ownerId', 'memberUid', 'memberEmail', 'memberName', 'role', 'permissions', 'branchId', 'branchName', 'departmentId', 'departmentName', 'status', 'invitedBy', 'inviteId', 'joinedAt', 'createdAt', 'updatedAt'])
         && incoming().id == memberId && memberId == (incoming().businessId + '_' + incoming().memberUid) && isValidCompositeId(memberId)
-        && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
+        && isValidMemberRole(incoming().role)
         && incoming().status in ['active', 'suspended']
         && isValidMemberPermissions(incoming().permissions)
+        && isOptStr('branchId', 260) && isOptStr('branchName', 120)
+        && isOptStr('departmentId', 260) && isOptStr('departmentName', 120)
         && matchesBusinessOwner(incoming())
         && tsNow()
         && (incoming().ownerId == request.auth.uid || isAdminCore() || canJoinViaInvite(incoming()));
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
-          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
+          (existing().ownerId == request.auth.uid || (hasMemberPerm(existing().businessId, 'settings') && existing().memberUid != request.auth.uid && existing().role != 'owner'))
           && incoming().id == existing().id && incoming().businessId == existing().businessId
           && incoming().ownerId == existing().ownerId && incoming().memberUid == existing().memberUid
           && tsKeep()
-          && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
+          && isValidMemberRole(incoming().role)
+          && (existing().ownerId == request.auth.uid || (incoming().role != 'owner' && incoming().role != 'company_admin'))
           && incoming().status in ['active', 'suspended'] && isValidMemberPermissions(incoming().permissions)
-          && diffOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
+          && isOptStr('branchId', 260) && isOptStr('branchName', 120)
+          && isOptStr('departmentId', 260) && isOptStr('departmentName', 120)
+          && diffOnly(['memberName', 'role', 'permissions', 'branchId', 'branchName', 'departmentId', 'departmentName', 'status', 'businessName', 'companyId', 'updatedAt'])
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || existing().memberUid == request.auth.uid || isAdminCore());
@@ -499,21 +562,26 @@ service cloud.firestore {
     match /business_invites/{inviteId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'settings') || ('email' in request.auth.token && request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower()) || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'invitedByName', 'acceptedUid', 'acceptedAt', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'companyId', 'ownerId', 'memberEmail', 'memberName', 'role', 'permissions', 'branchId', 'branchName', 'departmentId', 'departmentName', 'status', 'invitedBy', 'invitedByName', 'acceptedUid', 'acceptedAt', 'createdAt', 'updatedAt'])
         && incoming().id == inviteId && isValidCompositeId(inviteId)
-        && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
+        && isValidAssignableRole(incoming().role)
         && isValidMemberPermissions(incoming().permissions)
+        && isOptStr('branchId', 260) && isOptStr('branchName', 120)
+        && isOptStr('departmentId', 260) && isOptStr('departmentName', 120)
         && matchesBusinessOwner(incoming()) && incoming().invitedBy == request.auth.uid && incoming().status == 'pending'
         && tsNow()
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'settings') || isAdminCore());
+        && (incoming().ownerId == request.auth.uid || isAdminCore() || (hasMemberPerm(incoming().businessId, 'settings') && incoming().role != 'company_admin'));
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
           && incoming().id == existing().id && incoming().businessId == existing().businessId
           && incoming().ownerId == existing().ownerId && tsKeep()
-          && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
+          && isValidAssignableRole(incoming().role)
+          && (existing().ownerId == request.auth.uid || incoming().role != 'company_admin')
           && incoming().status in ['pending', 'accepted', 'revoked'] && isValidMemberPermissions(incoming().permissions)
-          && diffOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
+          && isOptStr('branchId', 260) && isOptStr('branchName', 120)
+          && isOptStr('departmentId', 260) && isOptStr('departmentName', 120)
+          && diffOnly(['status', 'role', 'permissions', 'memberName', 'branchId', 'branchName', 'departmentId', 'departmentName', 'updatedAt'])
         ) || (
           existing().status == 'pending' && incoming().status == 'accepted'
           && 'email' in request.auth.token && request.auth.token.email is string
@@ -531,7 +599,7 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if canBizRead2('inventory', 'sales');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'companyId', 'branchId', 'departmentId', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == productId && isValidId(productId)
         && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity) && isNum(incoming().minStockLevel)
         && incoming().status in ['active', 'archived']
@@ -552,7 +620,7 @@ service cloud.firestore {
           && (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory'))
           && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity)
           && incoming().status in ['active', 'archived']
-          && diffOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'updatedAt'])
+          && diffOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'companyId', 'branchId', 'departmentId', 'status', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -583,7 +651,7 @@ service cloud.firestore {
     match /debts/{debtId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasDebtMemberPerm(resource.data.businessId, true));
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'phone', 'originalAmount', 'amountPaid', 'remainingBalance', 'currency', 'debtDate', 'dueDate', 'status', 'notes', 'saleId', 'invoiceNumber', 'registeredAtIso', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'phone', 'originalAmount', 'amountPaid', 'remainingBalance', 'currency', 'debtDate', 'dueDate', 'status', 'notes', 'saleId', 'invoiceNumber', 'registeredAtIso', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'companyId', 'branchId', 'departmentId', 'createdAt', 'updatedAt'])
         && incoming().id == debtId && isValidId(debtId)
         && incoming().debtType in ['customer', 'business'] && isNum(incoming().originalAmount) && incoming().originalAmount > 0
         && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().originalAmount
@@ -599,7 +667,7 @@ service cloud.firestore {
           && isNum(incoming().amountPaid) && incoming().amountPaid >= existing().amountPaid && incoming().amountPaid <= existing().originalAmount
           && isNum(incoming().remainingBalance) && incoming().remainingBalance <= existing().remainingBalance
           && incoming().status in ['new', 'pending', 'due_soon', 'overdue', 'partial', 'paid']
-          && diffOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'updatedAt'])
+          && diffOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'companyId', 'branchId', 'departmentId', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -666,13 +734,13 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       allow read: if canBizRead2('finance', 'reports');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'customCategoryLabel', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'expenseTime', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'inputSource', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'customCategoryLabel', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'expenseTime', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'companyId', 'branchId', 'departmentId', 'inputSource', 'createdAt', 'updatedAt'])
         && incoming().id == expenseId && isValidId(expenseId)
         && isValidExpenseBody()
         && (!('inputSource' in incoming()) || incoming().inputSource in ['manual', 'receipt_scan', 'voice'])
         && canBizCreate('finance');
       allow update: if isVerifiedUser()
-        && canBizUpdate('finance', ['title', 'category', 'customCategoryLabel', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'expenseTime', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'inputSource', 'updatedAt'])
+        && canBizUpdate('finance', ['title', 'category', 'customCategoryLabel', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'expenseTime', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'companyId', 'branchId', 'departmentId', 'inputSource', 'updatedAt'])
         && isValidExpenseBody();
       allow delete: if canBizDelete();
     }
@@ -868,13 +936,42 @@ service cloud.firestore {
     }
 
     match /company_branches/{branchId} {
-      allow read: if canBizRead2('logistics', 'settings');
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || isBusinessOwner(resource.data.businessId) || isActiveBusinessMember(resource.data.businessId));
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'code', 'city', 'country', 'address', 'managerName', 'phone', 'isPrimary', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'companyId', 'ownerId', 'createdBy', 'name', 'code', 'city', 'region', 'country', 'address', 'managerName', 'managerUid', 'managerEmail', 'phone', 'isPrimary', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == branchId && isValidCompositeId(branchId)
+        && isOptStr('companyId', 128) && isOptStr('region', 100) && isOptStr('managerUid', 128) && isOptStr('managerEmail', 254)
         && incoming().isPrimary is bool && incoming().status in ['active', 'inactive']
-        && canBizCreate('logistics');
-      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['name', 'code', 'city', 'country', 'address', 'managerName', 'phone', 'isPrimary', 'status', 'updatedAt']) && incoming().status in ['active', 'inactive'];
+        && (canBizCreate('logistics') || canBizCreate('settings'));
+      allow update: if isVerifiedUser()
+        && (
+          isAdminCore()
+          || (
+            (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(existing().businessId, 'logistics', 'settings'))
+            && sameBizCore()
+            && isOptStr('companyId', 128) && isOptStr('region', 100) && isOptStr('managerUid', 128) && isOptStr('managerEmail', 254)
+            && incoming().status in ['active', 'inactive']
+            && diffOnly(['companyId', 'name', 'code', 'city', 'region', 'country', 'address', 'managerName', 'managerUid', 'managerEmail', 'phone', 'isPrimary', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if canBizDelete();
+    }
+
+    match /company_departments/{departmentId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || isBusinessOwner(resource.data.businessId) || isActiveBusinessMember(resource.data.businessId));
+      allow create: if isVerifiedUser()
+        && isValidCompanyDepartment(incoming(), departmentId)
+        && canBizCreate('settings');
+      allow update: if isVerifiedUser()
+        && isValidCompanyDepartment(incoming(), departmentId)
+        && (
+          isAdminCore()
+          || (
+            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
+            && sameBizCore()
+            && diffOnly(['name', 'code', 'description', 'branchId', 'branchName', 'managerName', 'managerUid', 'status', 'updatedAt'])
+          )
+        );
       allow delete: if canBizDelete();
     }
 

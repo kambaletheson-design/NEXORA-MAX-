@@ -421,6 +421,11 @@ export async function createBusinessWorkspace(params: {
   location?: string;
   logoUrl?: string;
   status?: 'active' | 'inactive' | 'archived';
+  businessEntityType?: 'individual' | 'company';
+  legalName?: string;
+  tradingName?: string;
+  registrationNumber?: string;
+  taxId?: string;
   switchOnCreate?: boolean;
 }): Promise<string> {
   const businessId = generateEntityId('biz');
@@ -448,11 +453,25 @@ export async function createBusinessWorkspace(params: {
     ownerId: params.uid,
     status: resolvedStatus,
     registeredAt: todayIsoDate(resolvedTimezone),
+    businessEntityType: params.businessEntityType === 'company' ? 'company' : 'individual',
     subscriptionPlan: 'free',
     subscriptionStatus: 'active',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+
+  if (params.businessEntityType === 'company') {
+    bizPayload.companyId = businessId;
+    bizPayload.legalName = clampStr(params.legalName || params.name, 160);
+    bizPayload.tradingName = clampStr(params.tradingName || params.name, 120);
+    bizPayload.companyVerificationStatus = 'unverified';
+    if (params.registrationNumber?.trim()) {
+      bizPayload.registrationNumber = clampStr(params.registrationNumber, 80);
+    }
+    if (params.taxId?.trim()) {
+      bizPayload.taxId = clampStr(params.taxId, 80);
+    }
+  }
 
   if (params.language) {
     bizPayload.language = params.language;

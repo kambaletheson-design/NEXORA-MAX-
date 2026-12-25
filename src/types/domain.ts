@@ -614,8 +614,23 @@ export const DEFAULT_BUSINESS_NOTIFICATIONS: BusinessNotifications = {
 
 export type BusinessStatus = 'active' | 'inactive' | 'archived';
 
+export type BusinessEntityType = 'individual' | 'company';
+
+export type CompanyVerificationStatus =
+  | 'unverified'
+  | 'pending_review'
+  | 'verified'
+  | 'rejected';
+
 export type BusinessMemberRole =
   | 'owner'
+  | 'company_admin'
+  | 'general_manager'
+  | 'branch_manager'
+  | 'sales_manager'
+  | 'inventory_manager'
+  | 'logistics_manager'
+  | 'employee'
   | 'manager'
   | 'cashier'
   | 'inventory_clerk'
@@ -638,15 +653,21 @@ export interface BusinessMember {
   id: string; // `${businessId}_${memberUid}`
   businessId: string;
   businessName: string;
+  companyId?: string;
   ownerId: string;
   memberUid: string;
   memberName: string;
   memberEmail: string;
   role: BusinessMemberRole;
   permissions: BusinessMemberPermissions;
+  branchId?: string;
+  branchName?: string;
+  departmentId?: string;
+  departmentName?: string;
   status: 'active' | 'suspended';
   invitedBy: string;
   inviteId?: string;
+  joinedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -655,15 +676,21 @@ export interface BusinessInvite {
   id: string;
   businessId: string;
   businessName: string;
+  companyId?: string;
   ownerId: string;
   memberEmail: string;
   memberName?: string;
   role: Exclude<BusinessMemberRole, 'owner'>;
   permissions: BusinessMemberPermissions;
+  branchId?: string;
+  branchName?: string;
+  departmentId?: string;
+  departmentName?: string;
   status: 'pending' | 'accepted' | 'revoked';
   invitedBy: string;
   invitedByName: string;
   acceptedUid?: string;
+  acceptedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -721,6 +748,23 @@ export interface Business {
   status?: BusinessStatus;
   registeredAt?: string;
   notifications?: BusinessNotifications;
+  // Optional Business/Company Management fields (missing defaults safely to 'individual')
+  businessEntityType?: BusinessEntityType;
+  companyId?: string;
+  legalName?: string;
+  tradingName?: string;
+  companyDescription?: string;
+  region?: string;
+  address?: string;
+  officialEmail?: string;
+  officialPhone?: string;
+  website?: string;
+  registrationNumber?: string;
+  taxId?: string;
+  companyVerificationStatus?: CompanyVerificationStatus;
+  verificationSubmittedAtIso?: string;
+  verificationEvidenceUrl?: string;
+  verificationNotes?: string;
   ownerId: string;
   subscriptionPlan: SubscriptionPlan;
   subscriptionStatus: 'active' | 'trialing' | 'past_due';
@@ -745,6 +789,9 @@ export interface Product {
   imageUrl?: string;
   dateAdded?: string;
   expiryDate?: string;
+  companyId?: string;
+  branchId?: string;
+  departmentId?: string;
   status: 'active' | 'archived';
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -786,6 +833,9 @@ export interface Sale {
   notes?: string;
   receiptNumber?: string;
   receiptWhatsAppStatus?: WhatsAppMessageStatus;
+  companyId?: string;
+  branchId?: string;
+  departmentId?: string;
   receiptWhatsAppSentAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -860,6 +910,9 @@ export interface Expense {
   notes?: string;
   receiptUrl?: string;
   receiptPublicId?: string;
+  companyId?: string;
+  branchId?: string;
+  departmentId?: string;
   inputSource?: ExpenseInputSource;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -2462,6 +2515,9 @@ export interface DebtRecord {
   autoReminderEnabled?: boolean;
   lastWhatsappReminderAtIso?: string;
   lastWhatsappStatus?: WhatsAppMessageStatus;
+  companyId?: string;
+  branchId?: string;
+  departmentId?: string;
   lastWhatsappPaymentConfirmAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -2970,16 +3026,38 @@ export interface MaintenanceReminder {
 export interface CompanyBranch {
   id: string;
   businessId: string;
+  companyId?: string;
   ownerId: string;
   createdBy: string;
   name: string;
   code: string;
   city: string;
+  region?: string;
   country: string;
   address?: string;
   managerName?: string;
+  managerUid?: string;
+  managerEmail?: string;
   phone?: string;
   isPrimary: boolean;
+  status: 'active' | 'inactive';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CompanyDepartment {
+  id: string;
+  businessId: string;
+  companyId: string;
+  ownerId: string;
+  createdBy: string;
+  name: string;
+  code?: string;
+  description?: string;
+  branchId?: string;
+  branchName?: string;
+  managerName?: string;
+  managerUid?: string;
   status: 'active' | 'inactive';
   createdAt?: unknown;
   updatedAt?: unknown;

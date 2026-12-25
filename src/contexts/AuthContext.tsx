@@ -185,6 +185,7 @@ interface AuthContextValue {
   isActiveBusinessOwner: boolean;
   activeBusinessRole: 'owner' | BusinessMemberRole | null;
   activeBusinessPermissions: BusinessMemberPermissions;
+  activeMembership: BusinessMember | null;
   activeMemberships: BusinessMember[];
   pendingBusinessInvites: BusinessInvite[];
   canAccessModule: (module: BusinessModulePermission) => boolean;
@@ -204,6 +205,11 @@ interface AuthContextValue {
     location?: string;
     logoUrl?: string;
     status?: BusinessStatus;
+    businessEntityType?: 'individual' | 'company';
+    legalName?: string;
+    tradingName?: string;
+    registrationNumber?: string;
+    taxId?: string;
     switchOnCreate?: boolean;
   }) => Promise<Business>;
   regionalFormat: RegionalFormatOptions;
@@ -2690,6 +2696,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     location?: string;
     logoUrl?: string;
     status?: BusinessStatus;
+    businessEntityType?: 'individual' | 'company';
+    legalName?: string;
+    tradingName?: string;
+    registrationNumber?: string;
+    taxId?: string;
     switchOnCreate?: boolean;
   }): Promise<Business> => {
     if (!user) {
@@ -2711,6 +2722,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? input.lowStockThreshold
         : activeBusiness?.lowStockThreshold ?? 10;
     const resolvedStatus: BusinessStatus = input.status || 'active';
+    const resolvedEntityType = input.businessEntityType === 'company' ? 'company' : 'individual';
 
     const createdId = await createBusinessWorkspace({
       uid: user.uid,
@@ -2728,6 +2740,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       location: input.location,
       logoUrl: input.logoUrl,
       status: resolvedStatus,
+      businessEntityType: resolvedEntityType,
+      legalName: input.legalName,
+      tradingName: input.tradingName,
+      registrationNumber: input.registrationNumber,
+      taxId: input.taxId,
       switchOnCreate: shouldSwitch,
     });
 
@@ -2746,6 +2763,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ownerId: user.uid,
       status: resolvedStatus,
       registeredAt: todayIsoDate(resolvedTimezone),
+      businessEntityType: resolvedEntityType,
+      ...(resolvedEntityType === 'company'
+        ? {
+            companyId: createdId,
+            legalName: (input.legalName || input.name).trim(),
+            tradingName: (input.tradingName || input.name).trim(),
+            companyVerificationStatus: 'unverified' as const,
+            ...(input.registrationNumber?.trim()
+              ? { registrationNumber: input.registrationNumber.trim() }
+              : {}),
+            ...(input.taxId?.trim() ? { taxId: input.taxId.trim() } : {}),
+          }
+        : {}),
       subscriptionPlan: 'free',
       subscriptionStatus: 'active',
       ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
@@ -3098,6 +3128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isActiveBusinessOwner,
       activeBusinessRole,
       activeBusinessPermissions,
+      activeMembership,
       activeMemberships,
       pendingBusinessInvites,
       canAccessModule,
@@ -3200,6 +3231,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isActiveBusinessOwner,
       activeBusinessRole,
       activeBusinessPermissions,
+      activeMembership,
       activeMemberships,
       pendingBusinessInvites,
       canAccessModule,

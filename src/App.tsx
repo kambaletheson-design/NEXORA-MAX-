@@ -96,6 +96,9 @@ const AuditLogsPage = lazyWithRetry(() =>
 const ProfileSettingsPage = lazyWithRetry(() =>
   import('./pages/ProfileSettingsPage').then((m) => ({ default: m.ProfileSettingsPage })),
 );
+const CompanyManagementPage = lazyWithRetry(() =>
+  import('./pages/CompanyManagementPage').then((m) => ({ default: m.CompanyManagementPage })),
+);
 const MorePage = lazyWithRetry(() =>
   import('./pages/MorePage').then((m) => ({ default: m.MorePage })),
 );
@@ -695,6 +698,14 @@ function AppRoutes() {
             <ModuleRouteGuard perm="settings">
               <SecurityDashboardPage />
             </ModuleRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
+        path="/company"
+        element={
+          <AppShell>
+            <CompanyManagementPage />
           </AppShell>
         }
       />

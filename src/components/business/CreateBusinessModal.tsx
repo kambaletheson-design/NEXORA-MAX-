@@ -6,7 +6,8 @@ import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import { uploadBusinessLogoFile } from '../../services/firestoreService';
 import { CurrencySelector } from '../ui/CurrencySelector';
 import { BusinessAvatar } from './BusinessAvatar';
-import type { Business, SupportedCurrency } from '../../types/domain';
+import { BusinessEntityTypeSelector } from './BusinessEntityTypeSelector';
+import type { Business, BusinessEntityType, SupportedCurrency } from '../../types/domain';
 
 interface CreateBusinessModalProps {
   open: boolean;
@@ -38,6 +39,10 @@ export function CreateBusinessModal({ open, onClose, onCreated }: CreateBusiness
   const [logoUrl, setLogoUrl] = useState('');
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadPct, setLogoUploadPct] = useState(0);
+  const [entityType, setEntityType] = useState<BusinessEntityType>('individual');
+  const [legalName, setLegalName] = useState('');
+  const [registrationNumber, setRegistrationNumber] = useState('');
+  const [taxId, setTaxId] = useState('');
   const [switchAfterCreate, setSwitchAfterCreate] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +91,15 @@ export function CreateBusinessModal({ open, onClose, onCreated }: CreateBusiness
         timezone: activeBusiness?.timezone || 'Africa/Dar_es_Salaam',
         country: activeBusiness?.country || 'Tanzania',
         status: 'active',
+        businessEntityType: entityType,
+        ...(entityType === 'company'
+          ? {
+              legalName: legalName.trim() || name.trim(),
+              tradingName: name.trim(),
+              registrationNumber: registrationNumber.trim() || undefined,
+              taxId: taxId.trim() || undefined,
+            }
+          : {}),
         switchOnCreate: switchAfterCreate,
       });
       setName('');
@@ -93,6 +107,10 @@ export function CreateBusinessModal({ open, onClose, onCreated }: CreateBusiness
       setPhone('');
       setLocation('');
       setLogoUrl('');
+      setEntityType('individual');
+      setLegalName('');
+      setRegistrationNumber('');
+      setTaxId('');
       onCreated?.(created);
       onClose();
     } catch (err) {
@@ -143,6 +161,46 @@ export function CreateBusinessModal({ open, onClose, onCreated }: CreateBusiness
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            <BusinessEntityTypeSelector
+              value={entityType}
+              onChange={setEntityType}
+              compact
+            />
+
+            {entityType === 'company' && (
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  {t('company.optionalCompanyFields.sectionTitle')}
+                </div>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={legalName}
+                  onChange={(e) => setLegalName(e.target.value)}
+                  placeholder={t('company.optionalCompanyFields.legalNamePlaceholder')}
+                  className="w-full px-3 min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={registrationNumber}
+                    onChange={(e) => setRegistrationNumber(e.target.value)}
+                    placeholder={t('company.optionalCompanyFields.regNoPlaceholder')}
+                    className="w-full px-3 min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                  />
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={taxId}
+                    onChange={(e) => setTaxId(e.target.value)}
+                    placeholder={t('company.optionalCompanyFields.taxIdPlaceholder')}
+                    className="w-full px-3 min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Logo Picker */}
             <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
               <BusinessAvatar name={name || 'NX'} logoUrl={logoUrl} size="lg" />

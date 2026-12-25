@@ -9,6 +9,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { VISIBLE_SIGNUP_ROLES } from '../config/featureFlags';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
+import { BusinessEntityTypeSelector } from '../components/business/BusinessEntityTypeSelector';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import {
@@ -34,6 +35,7 @@ import {
   LANGUAGE_OPTIONS,
   NUMBER_FORMATS,
   USER_ROLES,
+  type BusinessEntityType,
   type DateFormatOption,
   type NumberFormatLocale,
   type SupportedCurrency,
@@ -69,6 +71,10 @@ const onboardingSchema = z.object({
   logoUrl: z.string().max(1500).optional(),
   photoUrl: z.string().max(1500).optional(),
   tagline: z.string().max(160).optional(),
+  businessEntityType: z.enum(['individual', 'company']).optional(),
+  legalName: z.string().max(160).optional(),
+  registrationNumber: z.string().max(80).optional(),
+  taxId: z.string().max(80).optional(),
 });
 
 type OnboardingFormValues = z.infer<typeof onboardingSchema>;
@@ -136,6 +142,10 @@ export function OnboardingPage() {
       logoUrl: savedDraft?.data?.logoUrl || '',
       photoUrl: savedDraft?.data?.photoUrl || profile?.photoUrl || user?.photoURL || '',
       tagline: savedDraft?.data?.tagline || profile?.tagline || '',
+      businessEntityType: savedDraft?.data?.businessEntityType === 'company' ? 'company' : 'individual',
+      legalName: savedDraft?.data?.legalName || '',
+      registrationNumber: savedDraft?.data?.registrationNumber || '',
+      taxId: savedDraft?.data?.taxId || '',
     },
   });
 
@@ -310,6 +320,11 @@ export function OnboardingPage() {
         location: values.location?.trim() || undefined,
         logoUrl: values.logoUrl?.trim() || undefined,
         status: 'active',
+        businessEntityType: values.businessEntityType === 'company' ? 'company' : 'individual',
+        legalName: values.legalName?.trim() || undefined,
+        tradingName: values.businessName.trim(),
+        registrationNumber: values.registrationNumber?.trim() || undefined,
+        taxId: values.taxId?.trim() || undefined,
         switchOnCreate: true,
       });
 
@@ -576,6 +591,43 @@ export function OnboardingPage() {
               </div>
             </div>
           )}
+
+          <div className="space-y-3 pt-1">
+            <BusinessEntityTypeSelector
+              value={(form.watch('businessEntityType') === 'company' ? 'company' : 'individual') as BusinessEntityType}
+              onChange={(next) => form.setValue('businessEntityType', next)}
+            />
+            {form.watch('businessEntityType') === 'company' && (
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  {t('company.optionalCompanyFields.sectionTitle')}
+                </div>
+                <input
+                  type="text"
+                  maxLength={160}
+                  {...form.register('legalName')}
+                  placeholder={t('company.optionalCompanyFields.legalNamePlaceholder')}
+                  className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    {...form.register('registrationNumber')}
+                    placeholder={t('company.optionalCompanyFields.regNoPlaceholder')}
+                    className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <input
+                    type="text"
+                    maxLength={80}
+                    {...form.register('taxId')}
+                    placeholder={t('company.optionalCompanyFields.taxIdPlaceholder')}
+                    className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">

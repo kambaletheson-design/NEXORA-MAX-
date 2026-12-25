@@ -15,6 +15,10 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { generateEntityId } from '../lib/format';
+import {
+  EXTENDED_ROLE_PERMISSION_PRESETS,
+  resolveCompanyId,
+} from '../../shared/companyEngine';
 import type {
   Business,
   BusinessInvite,
@@ -59,58 +63,7 @@ export const DEFAULT_BUSINESS_MEMBER_PERMISSIONS: BusinessMemberPermissions = {
 export const ROLE_PERMISSION_PRESETS: Record<
   Exclude<BusinessMemberRole, 'owner'>,
   BusinessMemberPermissions
-> = {
-  manager: {
-    sales: true,
-    inventory: true,
-    finance: true,
-    customers: true,
-    reports: true,
-    logistics: true,
-    ai: true,
-    settings: false,
-  },
-  cashier: {
-    sales: true,
-    inventory: true,
-    finance: false,
-    customers: true,
-    reports: false,
-    logistics: false,
-    ai: false,
-    settings: false,
-  },
-  inventory_clerk: {
-    sales: false,
-    inventory: true,
-    finance: false,
-    customers: false,
-    reports: false,
-    logistics: true,
-    ai: false,
-    settings: false,
-  },
-  accountant: {
-    sales: true,
-    inventory: true,
-    finance: true,
-    customers: true,
-    reports: true,
-    logistics: false,
-    ai: true,
-    settings: false,
-  },
-  viewer: {
-    sales: true,
-    inventory: true,
-    finance: false,
-    customers: true,
-    reports: true,
-    logistics: false,
-    ai: false,
-    settings: false,
-  },
-};
+> = EXTENDED_ROLE_PERMISSION_PRESETS;
 
 export function normalizeMemberPermissions(
   perms?: Partial<BusinessMemberPermissions> | null,
@@ -141,6 +94,10 @@ export async function inviteStaffMember(params: {
   memberName?: string;
   role: Exclude<BusinessMemberRole, 'owner'>;
   permissions?: BusinessMemberPermissions;
+  branchId?: string;
+  branchName?: string;
+  departmentId?: string;
+  departmentName?: string;
   invitedByUid: string;
   invitedByName: string;
 }): Promise<string> {
@@ -175,6 +132,7 @@ export async function inviteStaffMember(params: {
     id: inviteId,
     businessId: params.business.id,
     businessName,
+    companyId: resolveCompanyId(params.business),
     ownerId: params.business.ownerId,
     memberEmail: emailLower,
     role: params.role,
@@ -188,6 +146,14 @@ export async function inviteStaffMember(params: {
 
   if (params.memberName && params.memberName.trim()) {
     inviteDoc.memberName = clampStr(params.memberName, 120);
+  }
+  if (params.branchId && params.branchId.trim()) {
+    inviteDoc.branchId = clampStr(params.branchId, 260);
+    if (params.branchName) inviteDoc.branchName = clampStr(params.branchName, 120);
+  }
+  if (params.departmentId && params.departmentId.trim()) {
+    inviteDoc.departmentId = clampStr(params.departmentId, 260);
+    if (params.departmentName) inviteDoc.departmentName = clampStr(params.departmentName, 120);
   }
 
   try {
@@ -240,7 +206,7 @@ export async function acceptBusinessInvite(params: {
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(db, 'business_members', memberId), {
+  const memberPayload: Record<string, unknown> = {
     id: memberId,
     businessId: params.invite.businessId,
     businessName: clampStr(params.invite.businessName, 120) || 'NEXORA Workspace',
@@ -256,7 +222,17 @@ export async function acceptBusinessInvite(params: {
     joinedAt: acceptedAtIso,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (params.invite.companyId) memberPayload.companyId = params.invite.companyId;
+  if (params.invite.branchId) {
+    memberPayload.branchId = params.invite.branchId;
+    if (params.invite.branchName) memberPayload.branchName = params.invite.branchName;
+  }
+  if (params.invite.departmentId) {
+    memberPayload.departmentId = params.invite.departmentId;
+    if (params.invite.departmentName) memberPayload.departmentName = params.invite.departmentName;
+  }
+  batch.set(doc(db, 'business_members', memberId), memberPayload);
 
   batch.update(doc(db, 'users', params.uid), {
     activeBusinessId: params.invite.businessId,
@@ -287,14 +263,27 @@ export async function updateBusinessMemberPermissions(params: {
   role: Exclude<BusinessMemberRole, 'owner'>;
   permissions: BusinessMemberPermissions;
   status: 'active' | 'suspended';
+  branchId?: string;
+  branchName?: string;
+  departmentId?: string;
+  departmentName?: string;
 }): Promise<void> {
+  const patch: Record<string, unknown> = {
+    role: params.role,
+    permissions: normalizeMemberPermissions(params.permissions),
+    status: params.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.branchId !== undefined) {
+    patch.branchId = clampStr(params.branchId, 260);
+    patch.branchName = clampStr(params.branchName, 120);
+  }
+  if (params.departmentId !== undefined) {
+    patch.departmentId = clampStr(params.departmentId, 260);
+    patch.departmentName = clampStr(params.departmentName, 120);
+  }
   try {
-    await updateDoc(doc(db, 'business_members', params.member.id), {
-      role: params.role,
-      permissions: normalizeMemberPermissions(params.permissions),
-      status: params.status,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'business_members', params.member.id), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `business_members/${params.member.id}`);
   }
