@@ -282,6 +282,9 @@ service cloud.firestore {
 
     function isValidCompanyFields(d) {
       return (!('businessEntityType' in d) || d.businessEntityType in ['individual', 'company'])
+        && (!('businessCategory' in d) || isStr(d.businessCategory, 0, 40))
+        && (!('customBusinessType' in d) || isStr(d.customBusinessType, 0, 80))
+        && (!('businessStructure' in d) || d.businessStructure in ['individual', 'registered_company', 'enterprise_multi_branch'])
         && (!('companyId' in d) || isValidId(d.companyId))
         && (!('legalName' in d) || isStr(d.legalName, 0, 160))
         && (!('tradingName' in d) || isStr(d.tradingName, 0, 120))
@@ -354,7 +357,7 @@ service cloud.firestore {
 
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['id', 'name', 'industry', 'country', 'currency', 'taxRate', 'lowStockThreshold', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'businessEntityType', 'companyId', 'legalName', 'tradingName', 'companyDescription', 'region', 'address', 'officialEmail', 'officialPhone', 'website', 'registrationNumber', 'taxId', 'companyVerificationStatus', 'verificationSubmittedAtIso', 'verificationEvidenceUrl', 'verificationNotes', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'businessEntityType', 'businessCategory', 'customBusinessType', 'businessStructure', 'companyId', 'legalName', 'tradingName', 'companyDescription', 'region', 'address', 'officialEmail', 'officialPhone', 'website', 'registrationNumber', 'taxId', 'companyVerificationStatus', 'verificationSubmittedAtIso', 'verificationEvidenceUrl', 'verificationNotes', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
         && data.id == businessId && isValidId(businessId)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && isSupportedCurrency(data.currency)
@@ -494,7 +497,7 @@ service cloud.firestore {
             incoming().get('companyVerificationStatus', 'unverified') == existing().get('companyVerificationStatus', 'unverified')
             || incoming().get('companyVerificationStatus', 'unverified') in ['unverified', 'pending_review']
           )
-          && diffOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'businessEntityType', 'companyId', 'legalName', 'tradingName', 'companyDescription', 'region', 'address', 'officialEmail', 'officialPhone', 'website', 'registrationNumber', 'taxId', 'companyVerificationStatus', 'verificationSubmittedAtIso', 'verificationEvidenceUrl', 'updatedAt'])
+          && diffOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'businessEntityType', 'businessCategory', 'customBusinessType', 'businessStructure', 'companyId', 'legalName', 'tradingName', 'companyDescription', 'region', 'address', 'officialEmail', 'officialPhone', 'website', 'registrationNumber', 'taxId', 'companyVerificationStatus', 'verificationSubmittedAtIso', 'verificationEvidenceUrl', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();

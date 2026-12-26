@@ -206,6 +206,10 @@ interface AuthContextValue {
     logoUrl?: string;
     status?: BusinessStatus;
     businessEntityType?: 'individual' | 'company';
+    businessCategory?: string;
+    customBusinessType?: string;
+    businessStructure?: 'individual' | 'registered_company' | 'enterprise_multi_branch';
+    region?: string;
     legalName?: string;
     tradingName?: string;
     registrationNumber?: string;
@@ -2697,6 +2701,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     logoUrl?: string;
     status?: BusinessStatus;
     businessEntityType?: 'individual' | 'company';
+    businessCategory?: string;
+    customBusinessType?: string;
+    businessStructure?: 'individual' | 'registered_company' | 'enterprise_multi_branch';
+    region?: string;
     legalName?: string;
     tradingName?: string;
     registrationNumber?: string;
@@ -2722,7 +2730,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? input.lowStockThreshold
         : activeBusiness?.lowStockThreshold ?? 10;
     const resolvedStatus: BusinessStatus = input.status || 'active';
-    const resolvedEntityType = input.businessEntityType === 'company' ? 'company' : 'individual';
+    const resolvedEntityType =
+      input.businessEntityType === 'company' ||
+      input.businessStructure === 'registered_company' ||
+      input.businessStructure === 'enterprise_multi_branch'
+        ? 'company'
+        : 'individual';
 
     const createdId = await createBusinessWorkspace({
       uid: user.uid,
@@ -2738,9 +2751,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       lowStockThreshold: resolvedLowStock,
       phone: input.phone,
       location: input.location,
+      region: input.region,
       logoUrl: input.logoUrl,
       status: resolvedStatus,
       businessEntityType: resolvedEntityType,
+      businessCategory: input.businessCategory,
+      customBusinessType: input.customBusinessType,
+      businessStructure: input.businessStructure,
       legalName: input.legalName,
       tradingName: input.tradingName,
       registrationNumber: input.registrationNumber,
@@ -2764,6 +2781,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       status: resolvedStatus,
       registeredAt: todayIsoDate(resolvedTimezone),
       businessEntityType: resolvedEntityType,
+      ...(input.businessCategory?.trim() ? { businessCategory: input.businessCategory.trim() } : {}),
+      ...(input.businessCategory === 'other' && input.customBusinessType?.trim()
+        ? { customBusinessType: input.customBusinessType.trim() }
+        : {}),
+      ...(input.businessStructure ? { businessStructure: input.businessStructure } : {}),
       ...(resolvedEntityType === 'company'
         ? {
             companyId: createdId,
@@ -2780,6 +2802,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       subscriptionStatus: 'active',
       ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
       ...(input.location?.trim() ? { location: input.location.trim() } : {}),
+      ...(input.region?.trim() ? { region: input.region.trim() } : {}),
       ...(input.logoUrl?.trim() ? { logoUrl: input.logoUrl.trim() } : {}),
     };
 

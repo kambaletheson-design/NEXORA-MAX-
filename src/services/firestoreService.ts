@@ -422,6 +422,10 @@ export async function createBusinessWorkspace(params: {
   logoUrl?: string;
   status?: 'active' | 'inactive' | 'archived';
   businessEntityType?: 'individual' | 'company';
+  businessCategory?: string;
+  customBusinessType?: string;
+  businessStructure?: 'individual' | 'registered_company' | 'enterprise_multi_branch';
+  region?: string;
   legalName?: string;
   tradingName?: string;
   registrationNumber?: string;
@@ -440,6 +444,12 @@ export async function createBusinessWorkspace(params: {
   const resolvedTaxRate = Math.max(0, Math.min(100, roundCurrency(params.taxRate ?? 0)));
   const resolvedLowStock = Math.max(0, Math.min(100000, Math.round(params.lowStockThreshold ?? 5)));
   const resolvedStatus = params.status || 'active';
+  const resolvedEntityType: 'individual' | 'company' =
+    params.businessEntityType === 'company' ||
+    params.businessStructure === 'registered_company' ||
+    params.businessStructure === 'enterprise_multi_branch'
+      ? 'company'
+      : 'individual';
 
   const bizPayload: Record<string, unknown> = {
     id: businessId,
@@ -453,14 +463,24 @@ export async function createBusinessWorkspace(params: {
     ownerId: params.uid,
     status: resolvedStatus,
     registeredAt: todayIsoDate(resolvedTimezone),
-    businessEntityType: params.businessEntityType === 'company' ? 'company' : 'individual',
+    businessEntityType: resolvedEntityType,
     subscriptionPlan: 'free',
     subscriptionStatus: 'active',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  if (params.businessEntityType === 'company') {
+  if (params.businessCategory?.trim()) {
+    bizPayload.businessCategory = clampStr(params.businessCategory.trim(), 40);
+  }
+  if (params.businessCategory === 'other' && params.customBusinessType?.trim()) {
+    bizPayload.customBusinessType = clampStr(params.customBusinessType.trim(), 80);
+  }
+  if (params.businessStructure) {
+    bizPayload.businessStructure = params.businessStructure;
+  }
+
+  if (resolvedEntityType === 'company') {
     bizPayload.companyId = businessId;
     bizPayload.legalName = clampStr(params.legalName || params.name, 160);
     bizPayload.tradingName = clampStr(params.tradingName || params.name, 120);
@@ -487,6 +507,9 @@ export async function createBusinessWorkspace(params: {
   }
   if (params.location && params.location.trim()) {
     bizPayload.location = clampStr(params.location, 140);
+  }
+  if (params.region && params.region.trim()) {
+    bizPayload.region = clampStr(params.region, 100);
   }
   if (params.logoUrl && params.logoUrl.trim()) {
     bizPayload.logoUrl = clampStr(params.logoUrl, 1500);
@@ -646,6 +669,8 @@ export async function updateBusinessSettingsPartial(
     location: string;
     logoUrl: string;
     status: 'active' | 'inactive' | 'archived';
+    businessCategory: string;
+    customBusinessType: string;
     notifications: BusinessNotifications;
   }>,
   actorUid: string,
@@ -670,6 +695,12 @@ export async function updateBusinessSettingsPartial(
   if (patch.location !== undefined) bizUpdate.location = clampStr(patch.location, 160);
   if (patch.logoUrl !== undefined) bizUpdate.logoUrl = clampStr(patch.logoUrl, 1500);
   if (patch.status !== undefined) bizUpdate.status = patch.status;
+  if (patch.businessCategory !== undefined) {
+    bizUpdate.businessCategory = clampStr(patch.businessCategory, 40);
+  }
+  if (patch.customBusinessType !== undefined) {
+    bizUpdate.customBusinessType = clampStr(patch.customBusinessType, 80);
+  }
   if (patch.taxRate !== undefined) {
     bizUpdate.taxRate = Math.max(0, Math.min(100, roundCurrency(patch.taxRate)));
   }

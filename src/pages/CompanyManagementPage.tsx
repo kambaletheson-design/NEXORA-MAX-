@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -103,7 +103,18 @@ export function CompanyManagementPage() {
     language,
   } = useAuth();
 
-  const [tab, setTab] = useState<CompanyTab>('overview');
+  const [searchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+  const validTabs: readonly CompanyTab[] = ['overview', 'profile', 'branches', 'departments', 'team', 'reports'];
+  const [tab, setTab] = useState<CompanyTab>(
+    validTabs.includes(initialTabParam as CompanyTab) ? (initialTabParam as CompanyTab) : 'overview',
+  );
+  useEffect(() => {
+    const param = searchParams.get('tab');
+    if (param && validTabs.includes(param as CompanyTab)) {
+      setTab(param as CompanyTab);
+    }
+  }, [searchParams]);
   const [branches, setBranches] = useState<CompanyBranch[]>([]);
   const [departments, setDepartments] = useState<CompanyDepartment[]>([]);
   const [members, setMembers] = useState<BusinessMember[]>([]);

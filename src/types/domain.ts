@@ -748,8 +748,11 @@ export interface Business {
   status?: BusinessStatus;
   registeredAt?: string;
   notifications?: BusinessNotifications;
-  // Optional Business/Company Management fields (missing defaults safely to 'individual')
+  // Optional Business/Company Management & Onboarding fields (missing defaults safely to 'individual')
   businessEntityType?: BusinessEntityType;
+  businessCategory?: string;
+  customBusinessType?: string;
+  businessStructure?: 'individual' | 'registered_company' | 'enterprise_multi_branch';
   companyId?: string;
   legalName?: string;
   tradingName?: string;

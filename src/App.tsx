@@ -358,14 +358,7 @@ function AppRoutes() {
     return (
       <Suspense fallback={<LoadingScreen />}>
         <Routes>
-          <Route path="/hub" element={<ServiceHubPage />} />
-          <Route path="/ai" element={<AiAssistantPage />} />
-          {FEATURE_FLAGS.ENABLE_MARKETPLACE ? (
-            <Route path="/marketplace" element={<MarketplacePage standalone />} />
-          ) : (
-            <Route path="/marketplace" element={<Navigate to="/hub" replace />} />
-          )}
-          <Route path="/messages" element={<MessagesPage standalone />} />
+          <Route path="/hub" element={<Navigate to={isAdmin ? '/admin' : '/onboarding'} replace />} />
           <Route path="/feedback" element={<FeedbackPage standalone />} />
           <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/track" element={<PublicTrackPage />} />
@@ -394,7 +387,7 @@ function AppRoutes() {
             path="*"
             element={
               <Navigate
-                to={isAdmin ? '/admin' : '/hub'}
+                to={isAdmin ? '/admin' : '/onboarding'}
                 replace
               />
             }
@@ -407,13 +400,13 @@ function AppRoutes() {
   return (
     <Suspense fallback={<LoadingScreen />}>
       <Routes>
-      <Route path="/" element={<Navigate to="/hub" replace />} />
+      <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/hub" element={<ServiceHubPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/track" element={<PublicTrackPage />} />
       <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
-      <Route path="/auth" element={<Navigate to="/hub" replace />} />
-      <Route path="/verify-email" element={<Navigate to="/hub" replace />} />
+      <Route path="/auth" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/verify-email" element={<Navigate to="/dashboard" replace />} />
       <Route
         path="/admin/login"
         element={isAdmin ? <Navigate to="/admin" replace /> : <AdminLoginPage />}
@@ -743,7 +736,7 @@ function AppRoutes() {
           </AppShell>
         }
       />
-      <Route path="*" element={<Navigate to="/hub" replace />} />
+      <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </Suspense>
   );

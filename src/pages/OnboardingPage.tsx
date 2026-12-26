@@ -1,83 +1,126 @@
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from 'zod';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Globe, ImagePlus, LogOut, MailCheck, MapPin, Phone, Sparkles, Upload } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Boxes,
+  Briefcase,
+  Building2,
+  Check,
+  Factory,
+  Globe,
+  GraduationCap,
+  HardHat,
+  ImagePlus,
+  Laptop,
+  LogOut,
+  MailCheck,
+  MapPin,
+  MoreHorizontal,
+  Network,
+  Shirt,
+  ShoppingCart,
+  Sprout,
+  Stethoscope,
+  Store,
+  Truck,
+  Upload,
+  UtensilsCrossed,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { VISIBLE_SIGNUP_ROLES } from '../config/featureFlags';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
-import { BusinessEntityTypeSelector } from '../components/business/BusinessEntityTypeSelector';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
-import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import {
-  createBusinessWorkspace,
-  removeUserProfilePhoto,
   uploadBusinessLogoFile,
-  uploadUserProfilePhoto,
   upsertUserProfile,
 } from '../services/firestoreService';
-import { ProfilePhotoPicker } from '../components/profile/ProfilePhotoPicker';
-import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
-import { FEATURE_FLAGS } from '../config/featureFlags';
-import {
-  PROFILE_LIMITS,
-  resolveProfileWelcomeDisplay,
-} from '../lib/profileCustomization';
 import { suggestCurrencyForCountry } from '../../shared/securityHardening';
+import {
+  BUSINESS_CATEGORIES,
+  BUSINESS_STRUCTURES,
+  getBusinessCategoryOption,
+  getBusinessStructureOption,
+  getPostOnboardingRoute,
+  isBusinessCategoryId,
+  isBusinessStructureId,
+  mapStructureToEntityType,
+  resolveIndustryLabel,
+  validateCategoryStep,
+  validateStructureStep,
+  type BusinessCategoryId,
+  type BusinessStructureId,
+} from '../../shared/businessOnboarding';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
-  DATE_FORMATS,
   GLOBAL_COUNTRIES,
   LANGUAGE_OPTIONS,
-  NUMBER_FORMATS,
   USER_ROLES,
-  type BusinessEntityType,
-  type DateFormatOption,
-  type NumberFormatLocale,
   type SupportedCurrency,
   type SupportedLanguage,
   type UserRole,
 } from '../types/domain';
 
-const onboardingSchema = z.object({
-  displayName: z.string().min(2).max(100),
-  role: z.enum([
-    'business_owner',
-    'employee',
-    'farmer',
-    'buyer',
-    'supplier',
-    'driver',
-    'logistics_manager',
-  ]),
-  businessName: z.string().min(2).max(120),
-  industry: z.string().min(2).max(80),
-  country: z.string().min(2).max(80),
-  currency: z.enum([
-    'TZS', 'KES', 'UGX', 'RWF', 'BIF', 'CDF', 'SSP', 'SOS', 'ZAR', 'NGN', 'GHS', 'EGP',
-    'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'CNY', 'AED', 'SAR', 'INR', 'BRL', 'MXN',
-  ]),
-  timezone: z.string().min(2).max(64),
-  dateFormat: z.enum(['YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY', 'DD MMM YYYY']),
-  numberFormat: z.enum(['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']),
-  taxRate: z.number().min(0).max(100),
-  lowStockThreshold: z.number().int().min(0).max(100000),
-  phone: z.string().max(40).optional(),
-  location: z.string().max(140).optional(),
-  logoUrl: z.string().max(1500).optional(),
-  photoUrl: z.string().max(1500).optional(),
-  tagline: z.string().max(160).optional(),
-  businessEntityType: z.enum(['individual', 'company']).optional(),
-  legalName: z.string().max(160).optional(),
-  registrationNumber: z.string().max(80).optional(),
-  taxId: z.string().max(80).optional(),
-});
+type OnboardingStep = 1 | 2 | 3;
 
-type OnboardingFormValues = z.infer<typeof onboardingSchema>;
+interface OnboardingDraft {
+  step: OnboardingStep;
+  category: BusinessCategoryId | '';
+  customBusinessType: string;
+  structure: BusinessStructureId | '';
+  businessName: string;
+  displayName: string;
+  country: string;
+  cityOrRegion: string;
+  currency: SupportedCurrency;
+  currencyOverridden: boolean;
+  logoUrl: string;
+}
+
+const CATEGORY_ICONS: Record<BusinessCategoryId, typeof Store> = {
+  retail_shop: Store,
+  supermarket: ShoppingCart,
+  restaurant_hotel: UtensilsCrossed,
+  fashion_clothing: Shirt,
+  transport_logistics: Truck,
+  professional_services: Briefcase,
+  manufacturing_industry: Factory,
+  agriculture: Sprout,
+  wholesale_distribution: Boxes,
+  construction_real_estate: HardHat,
+  technology_it: Laptop,
+  healthcare: Stethoscope,
+  education: GraduationCap,
+  other: MoreHorizontal,
+};
+
+const STRUCTURE_ICONS: Record<BusinessStructureId, typeof Store> = {
+  individual: Store,
+  registered_company: Building2,
+  enterprise_multi_branch: Network,
+};
+
+function guessDefaultTimezoneForCountry(country: string): string {
+  const c = country.trim().toLowerCase();
+  if (c === 'kenya') return 'Africa/Nairobi';
+  if (c === 'uganda') return 'Africa/Kampala';
+  if (c === 'rwanda') return 'Africa/Kigali';
+  if (c === 'burundi') return 'Africa/Bujumbura';
+  if (c === 'south africa') return 'Africa/Johannesburg';
+  if (c === 'nigeria') return 'Africa/Lagos';
+  if (c === 'ghana') return 'Africa/Accra';
+  if (c === 'egypt') return 'Africa/Cairo';
+  if (c === 'united kingdom') return 'Europe/London';
+  if (c === 'france' || c === 'germany' || c === 'italy') return 'Europe/Paris';
+  if (c === 'united arab emirates') return 'Asia/Dubai';
+  if (c === 'india') return 'Asia/Kolkata';
+  if (c === 'united states') return 'America/New_York';
+  return 'Africa/Dar_es_Salaam';
+}
 
 export function OnboardingPage() {
   const { t } = useTranslation();
@@ -87,102 +130,135 @@ export function OnboardingPage() {
     businesses,
     pendingBusinessInvites,
     acceptPendingInvite,
+    createBusiness,
     language,
     changeLanguage,
     logout,
   } = useAuth();
   const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [logoUploading, setLogoUploading] = useState(false);
-  const [logoUploadPct, setLogoUploadPct] = useState(0);
-  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
-  const [photoUploading, setPhotoUploading] = useState(false);
-  const [photoUploadPct, setPhotoUploadPct] = useState(0);
-  const [photoUploadSuccess, setPhotoUploadSuccess] = useState(false);
-  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
-  const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
-  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchParams] = useSearchParams();
+  const isAddingNewBusiness =
+    searchParams.get('new') === '1' || searchParams.get('add') === '1';
 
-  const draftKey = user ? `onboarding_${user.uid}` : 'onboarding_guest';
-  const savedDraft = loadFormDraft<Partial<OnboardingFormValues>>(draftKey);
-  const [currencyOverridden, setCurrencyOverridden] = useState(false);
+  const draftKey = user
+    ? `onboarding_v2_${user.uid}${isAddingNewBusiness ? '_new' : ''}`
+    : 'onboarding_v2_guest';
+  const savedDraft = useMemo(
+    () => loadFormDraft<Partial<OnboardingDraft>>(draftKey)?.data,
+    [draftKey],
+  );
 
   const pendingRole = (localStorage.getItem('nexora_pending_role') as UserRole) || 'business_owner';
   const pendingName = localStorage.getItem('nexora_pending_name') || '';
 
-  const form = useForm<OnboardingFormValues>({
-    resolver: zodResolver(onboardingSchema),
-    defaultValues: {
-      displayName:
-        savedDraft?.data?.displayName ||
-        profile?.displayName ||
-        user?.displayName ||
-        pendingName ||
-        user?.email?.split('@')[0] ||
-        '',
-      role:
-        savedDraft?.data?.role ||
-        profile?.role ||
-        (USER_ROLES.includes(pendingRole) ? pendingRole : 'business_owner'),
-      businessName: savedDraft?.data?.businessName || '',
-      industry: savedDraft?.data?.industry || 'Retail & Wholesale Trade',
-      country: savedDraft?.data?.country || 'Tanzania',
-      currency: savedDraft?.data?.currency || 'TZS',
-      timezone: savedDraft?.data?.timezone || 'Africa/Dar_es_Salaam',
-      dateFormat: savedDraft?.data?.dateFormat || 'YYYY-MM-DD',
-      numberFormat: savedDraft?.data?.numberFormat || 'en-US',
-      taxRate: 0,
-      lowStockThreshold:
-        typeof savedDraft?.data?.lowStockThreshold === 'number'
-          ? savedDraft.data.lowStockThreshold
-          : 10,
-      phone: savedDraft?.data?.phone || '',
-      location: savedDraft?.data?.location || '',
-      logoUrl: savedDraft?.data?.logoUrl || '',
-      photoUrl: savedDraft?.data?.photoUrl || profile?.photoUrl || user?.photoURL || '',
-      tagline: savedDraft?.data?.tagline || profile?.tagline || '',
-      businessEntityType: savedDraft?.data?.businessEntityType === 'company' ? 'company' : 'individual',
-      legalName: savedDraft?.data?.legalName || '',
-      registrationNumber: savedDraft?.data?.registrationNumber || '',
-      taxId: savedDraft?.data?.taxId || '',
-    },
+  const [step, setStep] = useState<OnboardingStep>(() => {
+    const s = savedDraft?.step;
+    return s === 2 || s === 3 ? s : 1;
   });
+  const [category, setCategory] = useState<BusinessCategoryId | ''>(() =>
+    isBusinessCategoryId(savedDraft?.category) ? savedDraft.category : '',
+  );
+  const [customBusinessType, setCustomBusinessType] = useState(
+    savedDraft?.customBusinessType || '',
+  );
+  const [structure, setStructure] = useState<BusinessStructureId | ''>(() =>
+    isBusinessStructureId(savedDraft?.structure) ? savedDraft.structure : '',
+  );
+  const [businessName, setBusinessName] = useState(savedDraft?.businessName || '');
+  const [displayName, setDisplayName] = useState(
+    savedDraft?.displayName ||
+      profile?.displayName ||
+      user?.displayName ||
+      pendingName ||
+      user?.email?.split('@')[0] ||
+      '',
+  );
+  const [country, setCountry] = useState(savedDraft?.country || 'Tanzania');
+  const [cityOrRegion, setCityOrRegion] = useState(savedDraft?.cityOrRegion || '');
+  const [currency, setCurrency] = useState<SupportedCurrency>(
+    savedDraft?.currency || suggestCurrencyForCountry(savedDraft?.country || 'Tanzania'),
+  );
+  const [currencyOverridden, setCurrencyOverridden] = useState(
+    Boolean(savedDraft?.currencyOverridden),
+  );
+  const [logoUrl, setLogoUrl] = useState(savedDraft?.logoUrl || '');
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [logoUploadPct, setLogoUploadPct] = useState(0);
+  const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const watchedCountry = form.watch('country');
-  const watchedCurrency = form.watch('currency');
-  const watchedDisplayName = form.watch('displayName');
-  const watchedBusinessName = form.watch('businessName');
-  const watchedPhotoUrl = form.watch('photoUrl');
-  const watchedTagline = form.watch('tagline') || '';
-  const onboardingPreview = resolveProfileWelcomeDisplay({
-    draftDisplayName: watchedDisplayName,
-    profileDisplayName: profile?.displayName,
-    authDisplayName: user?.displayName,
-    draftBusinessName: watchedBusinessName,
-    profileBusinessName: profile?.businessName,
-    draftTagline: watchedTagline,
-    profileTagline: profile?.tagline,
-    draftPhotoUrl: photoPreviewUrl || watchedPhotoUrl,
-    profilePhotoUrl: profile?.photoUrl,
-    authPhotoUrl: user?.photoURL,
-    defaultDisplayName: t('homeFeed.defaultUser'),
-    defaultTagline: t('homeFeed.defaultTagline'),
-  });
-  const suggestedCurrency = suggestCurrencyForCountry(watchedCountry || '');
+  const submitLockRef = useRef(false);
+  const didCompleteRef = useRef(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const suggestedCurrency = suggestCurrencyForCountry(country || '');
 
   useEffect(() => {
-    if (!currencyOverridden && watchedCountry && suggestedCurrency !== watchedCurrency) {
-      form.setValue('currency', suggestedCurrency, { shouldValidate: true });
+    if (!currencyOverridden && country && suggestedCurrency !== currency) {
+      setCurrency(suggestedCurrency);
     }
-  }, [watchedCountry, suggestedCurrency, currencyOverridden, watchedCurrency, form]);
+  }, [country, suggestedCurrency, currencyOverridden, currency]);
 
+  // Persist wizard progress safely so users never lose answers on refresh/network drop
   useEffect(() => {
-    const subscription = form.watch((values) => {
-      saveFormDraft(draftKey, values);
+    if (didCompleteRef.current) return;
+    saveFormDraft<OnboardingDraft>(draftKey, {
+      step,
+      category,
+      customBusinessType,
+      structure,
+      businessName,
+      displayName,
+      country,
+      cityOrRegion,
+      currency,
+      currencyOverridden,
+      logoUrl,
     });
-    return () => subscription.unsubscribe();
-  }, [form, draftKey]);
+  }, [
+    draftKey,
+    step,
+    category,
+    customBusinessType,
+    structure,
+    businessName,
+    displayName,
+    country,
+    cityOrRegion,
+    currency,
+    currencyOverridden,
+    logoUrl,
+  ]);
+
+  // Returning users must go directly to their dashboard without repeating onboarding
+  if (businesses.length > 0 && !isAddingNewBusiness && !didCompleteRef.current) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  const handleNextFromCategory = () => {
+    setError(null);
+    const check = validateCategoryStep(category, customBusinessType);
+    if (!check.valid) {
+      setError(
+        check.reason === 'custom_type_required'
+          ? t('onboarding.customTypeRequired')
+          : t('onboarding.categoryRequired'),
+      );
+      return;
+    }
+    setStep(2);
+  };
+
+  const handleNextFromStructure = () => {
+    setError(null);
+    const check = validateStructureStep(structure);
+    if (!check.valid) {
+      setError(t('onboarding.structureRequired'));
+      return;
+    }
+    setStep(3);
+  };
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
@@ -197,7 +273,7 @@ export function OnboardingPage() {
         file,
         onProgress: setLogoUploadPct,
       });
-      form.setValue('logoUrl', url);
+      setLogoUrl(url);
     } catch (err) {
       setError(getFriendlyErrorMessage(err, { context: 'storage', language }));
     } finally {
@@ -206,642 +282,725 @@ export function OnboardingPage() {
     }
   };
 
-  const handleProfilePhotoSelected = async (file: File) => {
-    if (!user || !FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
-    setError(null);
-    setPhotoUploadSuccess(false);
-    setPhotoUploadError(null);
-    setPhotoUploading(true);
-    setPhotoUploadPct(0);
-    try {
-      const url = await uploadUserProfilePhoto({
-        uid: user.uid,
-        file,
-        onProgress: setPhotoUploadPct,
-      });
-      form.setValue('photoUrl', url);
-      setPhotoPreviewUrl(null);
-      setPhotoUploadSuccess(true);
-    } catch (err) {
-      setPhotoUploadError(getFriendlyErrorMessage(err, { context: 'storage', language }));
-      throw err;
-    } finally {
-      setPhotoUploading(false);
-    }
-  };
-
-  const handleProfilePhotoRemove = async () => {
-    if (!user || !FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
-    setError(null);
-    setPhotoUploadSuccess(false);
-    setPhotoUploadError(null);
-    try {
-      await removeUserProfilePhoto(user.uid);
-      form.setValue('photoUrl', '');
-      setPhotoPreviewUrl(null);
-    } catch (err) {
-      setPhotoUploadError(getFriendlyErrorMessage(err, { context: 'storage', language }));
-    }
-  };
-
   const handleAcceptInviteOnOnboarding = async (inv: (typeof pendingBusinessInvites)[number]) => {
-    if (!user) return;
+    if (!user || submitLockRef.current) return;
+    submitLockRef.current = true;
     setError(null);
     setAcceptingInviteId(inv.id);
     try {
       if (!profile) {
         await upsertUserProfile({
           uid: user.uid,
-          displayName: form.getValues('displayName') || user.displayName || user.email?.split('@')[0] || 'User',
+          displayName:
+            displayName.trim() ||
+            user.displayName ||
+            user.email?.split('@')[0] ||
+            'User',
           email: user.email || '',
           role: 'employee',
           language,
-          tagline: form.getValues('tagline')?.trim() || undefined,
-          photoUrl: form.getValues('photoUrl')?.trim() || undefined,
           isNewUser: true,
         });
       }
+      didCompleteRef.current = true;
       await acceptPendingInvite(inv);
       clearFormDraft(draftKey);
-      navigate('/dashboard');
+      navigate('/dashboard', { replace: true });
     } catch (err) {
+      didCompleteRef.current = false;
       setError(getFriendlyErrorMessage(err));
     } finally {
       setAcceptingInviteId(null);
+      submitLockRef.current = false;
     }
   };
 
-  const onSubmit = async (values: OnboardingFormValues) => {
-    if (!user) return;
+  const handleFinalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || submitLockRef.current || busy) return;
+
+    // Duplicate prevention: never create a second business automatically on initial onboarding
+    if (businesses.length > 0 && !isAddingNewBusiness) {
+      navigate('/dashboard', { replace: true });
+      return;
+    }
+
+    const catCheck = validateCategoryStep(category, customBusinessType);
+    if (!catCheck.valid) {
+      setStep(1);
+      setError(
+        catCheck.reason === 'custom_type_required'
+          ? t('onboarding.customTypeRequired')
+          : t('onboarding.categoryRequired'),
+      );
+      return;
+    }
+
+    const structCheck = validateStructureStep(structure);
+    if (!structCheck.valid) {
+      setStep(2);
+      setError(t('onboarding.structureRequired'));
+      return;
+    }
+
+    const trimmedBizName = businessName.trim();
+    if (trimmedBizName.length < 2) {
+      setError(t('onboarding.businessNameRequired'));
+      return;
+    }
+
+    const trimmedCity = cityOrRegion.trim();
+    if (trimmedCity.length < 2) {
+      setError(t('onboarding.cityOrRegionRequired'));
+      return;
+    }
+
+    const resolvedDisplayName =
+      displayName.trim() ||
+      profile?.displayName ||
+      user.displayName ||
+      user.email?.split('@')[0] ||
+      'Owner';
+
+    const resolvedCategory = category as BusinessCategoryId;
+    const resolvedStructure = structure as BusinessStructureId;
+    const resolvedIndustry = resolveIndustryLabel(resolvedCategory, customBusinessType);
+    const resolvedEntityType = mapStructureToEntityType(resolvedStructure);
+    const targetRoute = getPostOnboardingRoute(resolvedStructure);
+
+    submitLockRef.current = true;
     setError(null);
     setBusy(true);
-    try {
-      if (!profile) {
-        await upsertUserProfile({
-          uid: user.uid,
-          displayName: values.displayName,
-          email: user.email || '',
-          role: values.role as UserRole,
-          language,
-          tagline: values.tagline?.trim() || undefined,
-          businessName: values.businessName.trim(),
-          photoUrl: values.photoUrl?.trim() || undefined,
-          isNewUser: true,
-        });
-        localStorage.removeItem('nexora_pending_role');
-        localStorage.removeItem('nexora_pending_name');
-      } else {
-        await upsertUserProfile({
-          uid: user.uid,
-          displayName: values.displayName || profile.displayName,
-          email: user.email || '',
-          role: profile.role,
-          language,
-          tagline: values.tagline?.trim(),
-          businessName: values.businessName.trim(),
-          photoUrl: values.photoUrl?.trim() || undefined,
-          isNewUser: false,
-        });
-      }
 
-      await createBusinessWorkspace({
+    try {
+      const resolvedRole: UserRole =
+        profile?.role ||
+        (USER_ROLES.includes(pendingRole) ? pendingRole : 'business_owner');
+
+      await upsertUserProfile({
         uid: user.uid,
-        name: values.businessName,
-        industry: values.industry,
-        country: values.country,
-        currency: values.currency as SupportedCurrency,
+        displayName: resolvedDisplayName.slice(0, 100),
+        email: user.email || '',
+        role: resolvedRole,
         language,
-        timezone: values.timezone,
-        dateFormat: values.dateFormat as DateFormatOption,
-        numberFormat: values.numberFormat as NumberFormatLocale,
-        taxRate: values.taxRate,
-        lowStockThreshold: values.lowStockThreshold,
-        phone: values.phone?.trim() || undefined,
-        location: values.location?.trim() || undefined,
-        logoUrl: values.logoUrl?.trim() || undefined,
+        businessName: trimmedBizName.slice(0, 120),
+        isNewUser: !profile,
+      });
+
+      localStorage.removeItem('nexora_pending_role');
+      localStorage.removeItem('nexora_pending_name');
+
+      didCompleteRef.current = true;
+
+      await createBusiness({
+        name: trimmedBizName.slice(0, 120),
+        industry: resolvedIndustry,
+        country: country.trim() || 'Tanzania',
+        currency,
+        language,
+        timezone: guessDefaultTimezoneForCountry(country),
+        dateFormat: 'YYYY-MM-DD',
+        numberFormat: 'en-US',
+        taxRate: 0,
+        lowStockThreshold: 10,
+        location: trimmedCity.slice(0, 140),
+        region: trimmedCity.slice(0, 100),
+        logoUrl: logoUrl.trim() || undefined,
         status: 'active',
-        businessEntityType: values.businessEntityType === 'company' ? 'company' : 'individual',
-        legalName: values.legalName?.trim() || undefined,
-        tradingName: values.businessName.trim(),
-        registrationNumber: values.registrationNumber?.trim() || undefined,
-        taxId: values.taxId?.trim() || undefined,
+        businessEntityType: resolvedEntityType,
+        businessCategory: resolvedCategory,
+        customBusinessType:
+          resolvedCategory === 'other' ? customBusinessType.trim().slice(0, 80) : undefined,
+        businessStructure: resolvedStructure,
+        legalName: resolvedEntityType === 'company' ? trimmedBizName.slice(0, 160) : undefined,
+        tradingName: resolvedEntityType === 'company' ? trimmedBizName.slice(0, 120) : undefined,
         switchOnCreate: true,
       });
 
       clearFormDraft(draftKey);
-      navigate('/dashboard');
+      navigate(targetRoute, { replace: true });
     } catch (err) {
+      didCompleteRef.current = false;
       setError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   };
 
+  const selectedCategoryLabel = category
+    ? category === 'other' && customBusinessType.trim()
+      ? customBusinessType.trim()
+      : t(getBusinessCategoryOption(category).labelKey)
+    : '';
+  const selectedStructureLabel = structure
+    ? t(getBusinessStructureOption(structure).labelKey)
+    : '';
+
+  const stepsMeta: Array<{ num: OnboardingStep; label: string }> = [
+    { num: 1, label: t('onboarding.stepCategory') },
+    { num: 2, label: t('onboarding.stepStructure') },
+    { num: 3, label: t('onboarding.stepProfile') },
+  ];
+
+  const progressPct = step === 1 ? 33 : step === 2 ? 66 : 100;
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center py-10 px-4 sm:px-6">
-      <div className="max-w-2xl w-full mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
-        <div className="h-1 w-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-teal-400" />
-        <div className="p-6 sm:p-8">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6 mb-6">
-          <div className="flex items-start gap-3">
-            <NexoraLogoMark className="w-10 h-10" />
-            <div>
-              <h1 className="text-xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-                {t('onboarding.title')}
-              </h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                {t('onboarding.subtitle')}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="relative inline-flex items-center">
-              <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2.5 pointer-events-none" />
-              <select
-                aria-label={t('common.language')}
-                value={language}
-                onChange={(e) => void changeLanguage(e.target.value as SupportedLanguage)}
-                className="ps-8 pe-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-              >
-                {LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.nativeName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate('/hub')}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              {t('serviceHub.backToHubBtn')}
-            </button>
-            {businesses.length > 0 && (
-              <button
-                type="button"
-                onClick={() => navigate('/dashboard')}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                {t('common.cancel')}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="p-2 rounded-lg text-slate-500 hover:text-red-600"
-              title={t('common.signOut')}
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col py-6 sm:py-10 px-4 sm:px-6">
+      <div className="max-w-3xl w-full mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+        {/* Top Accent Bar */}
+        <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800">
+          <div
+            className="h-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-teal-400 transition-all duration-300 ease-out"
+            style={{ width: `${progressPct}%` }}
+          />
         </div>
 
-        <div className="mb-6 grid grid-cols-3 gap-2 text-[11px]">
-          <div className="p-2.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800">
-            <div className="font-semibold text-[#066B5D] dark:text-teal-300">
-              1. {t('onboarding.stepIdentity')}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-            <div className="font-semibold text-slate-700 dark:text-slate-200">
-              2. {t('onboarding.stepCurrency')}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-            <div className="font-semibold text-slate-700 dark:text-slate-200">
-              3. {t('onboarding.stepLaunch')}
-            </div>
-          </div>
-        </div>
-
-        {pendingBusinessInvites.length > 0 && (
-          <div className="mb-6 p-4 rounded-xl bg-gradient-to-r from-[#101B35] to-teal-900 text-white border border-teal-500/40 space-y-2.5">
-            <div className="flex items-center gap-2 text-xs font-bold text-teal-300">
-              <MailCheck className="w-4 h-4 shrink-0" />
-              <span>{t('multiBusiness.pendingInvitesBannerTitle')}</span>
-            </div>
-            <div className="space-y-2">
-              {pendingBusinessInvites.map((inv) => (
-                <div
-                  key={inv.id}
-                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-white/10"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-display font-bold truncate">{inv.businessName}</div>
-                    <div className="text-[11px] text-slate-300">
-                      {inv.invitedByName} · {t(`multiBusiness.roles.${inv.role}`)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={acceptingInviteId === inv.id}
-                    onClick={() => void handleAcceptInviteOnOnboarding(inv)}
-                    className="px-3.5 min-h-[38px] rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50"
-                  >
-                    {acceptingInviteId === inv.id ? '...' : t('multiBusiness.acceptInviteBtn')}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div className="mb-5 p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-            {error}
-          </div>
-        )}
-
-        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
-          {/* Personal Profile Setup (Photo via Gallery/Camera + Name + Tagline) */}
-          <div className="space-y-4 pb-5 border-b border-slate-200 dark:border-slate-800">
-            <ProfilePhotoPicker
-              displayName={onboardingPreview.displayName}
-              photoUrl={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD ? watchedPhotoUrl || '' : ''}
-              uploading={photoUploading}
-              uploadProgress={photoUploadPct}
-              uploadEnabled={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD}
-              label={
-                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
-                  ? t('settings.avatarLabel')
-                  : t('settings.avatarInitialsLabel')
-              }
-              helperText={
-                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
-                  ? t('settings.avatarHelper')
-                  : t('settings.avatarInitialsHelper')
-              }
-              galleryLabel={t('settings.uploadAvatar')}
-              cameraLabel={t('settings.takePhotoCamera')}
-              removeLabel={t('settings.removeAvatar')}
-              uploadingLabel={t('settings.avatarUploadingStatus', { pct: photoUploadPct })}
-              previewBadgeLabel={t('settings.avatarPreviewPending')}
-              successMessage={photoUploadSuccess ? t('settings.avatarUploadedNotice') : null}
-              errorMessage={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD ? photoUploadError : null}
-              onPreviewUrlChange={setPhotoPreviewUrl}
-              onSelectFile={handleProfilePhotoSelected}
-              onRemovePhoto={handleProfilePhotoRemove}
-            />
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="p-5 sm:p-8 space-y-6">
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <NexoraLogoMark className="w-9 h-9 shrink-0" />
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  {t('auth.fullName')}
-                </label>
-                <input
-                  type="text"
-                  maxLength={PROFILE_LIMITS.DISPLAY_NAME_MAX}
-                  {...form.register('displayName')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-                {form.formState.errors.displayName && (
-                  <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                )}
-              </div>
-              {!profile && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {t('auth.role')}
-                  </label>
-                  <select
-                    {...form.register('role')}
-                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  >
-                    {VISIBLE_SIGNUP_ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {t(`roles.${r}`)}
-                      </option>
-                    ))}
-                  </select>
+                <div className="text-xs font-semibold uppercase tracking-wider text-[#079B87]">
+                  {isAddingNewBusiness
+                    ? t('onboarding.addingNewBusiness')
+                    : t('onboarding.welcomeHeading')}
                 </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('onboarding.stepProgress', { current: step, total: 3 })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {isAddingNewBusiness && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/dashboard')}
+                  className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('onboarding.returnToDashboard')}
+                </button>
+              )}
+              <div className="relative inline-flex items-center">
+                <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2.5 pointer-events-none" />
+                <select
+                  aria-label={t('common.language')}
+                  value={language}
+                  onChange={(e) => void changeLanguage(e.target.value as SupportedLanguage)}
+                  className="min-h-[38px] ps-8 pe-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                >
+                  {LANGUAGE_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.nativeName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!isAddingNewBusiness && (
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  title={t('common.signOut')}
+                  aria-label={t('common.signOut')}
+                  className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
               )}
             </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('settings.taglineLabel')} ({t('common.optional')})
-              </label>
-              <input
-                type="text"
-                maxLength={PROFILE_LIMITS.TAGLINE_MAX}
-                placeholder={t('settings.taglinePlaceholder')}
-                {...form.register('tagline')}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                {t('settings.taglineHint', {
-                  count: watchedTagline.length,
-                  max: PROFILE_LIMITS.TAGLINE_MAX,
-                })}
-              </p>
-            </div>
           </div>
 
-          {/* Optional Logo Picker (hidden while Firebase Storage billing is disabled) */}
-          {FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD && (
-            <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-              <BusinessAvatar
-                name={form.watch('businessName') || 'NX'}
-                logoUrl={form.watch('logoUrl')}
-                size="lg"
-              />
-              <div className="flex-1 min-w-0">
-                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  {t('multiBusiness.logoLabel')} ({t('common.optional')})
-                </div>
-                <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                  <input
-                    ref={logoInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => void handleLogoFileChange(e)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    disabled={logoUploading}
-                    onClick={() => logoInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+          {/* Stepper Pills */}
+          <nav aria-label="Onboarding progress" className="grid grid-cols-3 gap-2">
+            {stepsMeta.map((item) => {
+              const isActive = step === item.num;
+              const isCompleted = step > item.num;
+              const canJumpBack = item.num < step;
+              return (
+                <button
+                  key={item.num}
+                  type="button"
+                  disabled={!canJumpBack}
+                  onClick={() => {
+                    if (canJumpBack) {
+                      setError(null);
+                      setStep(item.num);
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                    isActive
+                      ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87] dark:bg-teal-950/50 dark:text-teal-300'
+                      : isCompleted
+                        ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 cursor-pointer hover:bg-emerald-100/70'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 text-slate-400 cursor-default'
+                  }`}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                      isActive
+                        ? 'bg-[#079B87] text-white'
+                        : isCompleted
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-300'
+                    }`}
                   >
-                    {logoUploading ? (
-                      <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
-                    ) : (
-                      <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
-                    )}
-                    <span>
-                      {logoUploading
-                        ? `${logoUploadPct}%`
-                        : form.watch('logoUrl')
-                          ? t('multiBusiness.changeLogo')
-                          : t('multiBusiness.uploadLogo')}
-                    </span>
-                  </button>
-                  {form.watch('logoUrl') && (
+                    {isCompleted ? <Check className="w-3 h-3" /> : item.num}
+                  </span>
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Pending Team Invites Banner (Prevents duplicate business creation for invited staff) */}
+          {step === 1 && !isAddingNewBusiness && pendingBusinessInvites.length > 0 && (
+            <div className="rounded-xl border border-teal-200 dark:border-teal-800/70 bg-teal-50/70 dark:bg-teal-950/30 p-4 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <MailCheck className="w-5 h-5 text-[#079B87] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[#101B35] dark:text-white">
+                    {t('onboarding.invitedBannerTitle')}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    {t('onboarding.invitedBannerBody')}
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                {pendingBusinessInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-teal-200/80 dark:border-teal-800 rounded-lg px-3 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {inv.businessName}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 capitalize">
+                        {inv.role.replace(/_/g, ' ')}
+                      </div>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => form.setValue('logoUrl', '')}
-                      className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      disabled={acceptingInviteId === inv.id}
+                      onClick={() => void handleAcceptInviteOnOnboarding(inv)}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-60"
                     >
-                      {t('common.delete')}
+                      {acceptingInviteId === inv.id
+                        ? t('common.loading')
+                        : t('onboarding.acceptInvite')}
                     </button>
-                  )}
-                </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
 
-          <div className="space-y-3 pt-1">
-            <BusinessEntityTypeSelector
-              value={(form.watch('businessEntityType') === 'company' ? 'company' : 'individual') as BusinessEntityType}
-              onChange={(next) => form.setValue('businessEntityType', next)}
-            />
-            {form.watch('businessEntityType') === 'company' && (
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
-                <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                  {t('company.optionalCompanyFields.sectionTitle')}
-                </div>
-                <input
-                  type="text"
-                  maxLength={160}
-                  {...form.register('legalName')}
-                  placeholder={t('company.optionalCompanyFields.legalNamePlaceholder')}
-                  className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 p-3.5 flex items-start gap-2.5 text-sm text-red-700 dark:text-red-300"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* STEP 1: BUSINESS CATEGORY SELECTION */}
+          {step === 1 && (
+            <section className="space-y-5">
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-display font-extrabold tracking-tight text-[#101B35] dark:text-white">
+                  {t('onboarding.categoryQuestion')}
+                </h1>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
+                  {t('onboarding.categoryHint')}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                {BUSINESS_CATEGORIES.map((opt) => {
+                  const Icon = CATEGORY_ICONS[opt.id];
+                  const selected = category === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setCategory(opt.id);
+                        setError(null);
+                      }}
+                      aria-pressed={selected}
+                      className={`group relative text-start rounded-xl border p-3.5 sm:p-4 min-h-[92px] flex flex-col justify-between gap-2.5 transition-all active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+                        selected
+                          ? 'border-[#079B87] bg-[#079B87]/8 dark:bg-teal-950/45 shadow-sm ring-1 ring-[#079B87]'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/60 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
+                            selected
+                              ? 'bg-[#079B87] text-white'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 group-hover:bg-teal-50 group-hover:text-[#079B87]'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                        </div>
+                        {selected && (
+                          <span className="w-5 h-5 rounded-full bg-[#079B87] text-white inline-flex items-center justify-center shrink-0">
+                            <Check className="w-3 h-3" strokeWidth={3} />
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-xs sm:text-sm font-semibold leading-snug text-[#101B35] dark:text-slate-100">
+                        {t(opt.labelKey)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {category === 'other' && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 p-4 space-y-2">
+                  <label
+                    htmlFor="custom-business-type"
+                    className="block text-sm font-semibold text-[#101B35] dark:text-white"
+                  >
+                    {t('onboarding.customTypeLabel')}
+                  </label>
                   <input
+                    id="custom-business-type"
                     type="text"
                     maxLength={80}
-                    {...form.register('registrationNumber')}
-                    placeholder={t('company.optionalCompanyFields.regNoPlaceholder')}
-                    className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  />
-                  <input
-                    type="text"
-                    maxLength={80}
-                    {...form.register('taxId')}
-                    placeholder={t('company.optionalCompanyFields.taxIdPlaceholder')}
-                    className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    value={customBusinessType}
+                    onChange={(e) => {
+                      setCustomBusinessType(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder={t('onboarding.customTypePlaceholder')}
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
                   />
                 </div>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-              {t('onboarding.businessName')}
-            </label>
-            <input
-              type="text"
-              {...form.register('businessName')}
-              placeholder={t('multiBusiness.businessNamePlaceholder')}
-              className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-            />
-            {form.formState.errors.businessName && (
-              <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.industry')}
-              </label>
-              <input
-                type="text"
-                {...form.register('industry')}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              {form.formState.errors.industry && (
-                <p className="text-xs text-red-600 mt-1">{form.formState.errors.industry.message || t('common.required')}</p>
               )}
-            </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.country')}
-              </label>
-              <input
-                type="text"
-                list="global-countries-list"
-                {...form.register('country')}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              <datalist id="global-countries-list">
-                {GLOBAL_COUNTRIES.map((c) => (
-                  <option key={c} value={c} />
-                ))}
-              </datalist>
-              {form.formState.errors.country && (
-                <p className="text-xs text-red-600 mt-1">{form.formState.errors.country.message || t('common.required')}</p>
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('multiBusiness.phoneLabel')} ({t('common.optional')})
-              </label>
-              <div className="relative">
-                <Phone className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="tel"
-                  {...form.register('phone')}
-                  placeholder={t('multiBusiness.phonePlaceholder')}
-                  className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
+              <div className="flex items-center justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={handleNextFromCategory}
+                  className="w-full sm:w-auto min-h-[48px] px-6 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <span>{t('onboarding.next')}</span>
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+                </button>
               </div>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('multiBusiness.locationLabel')} ({t('common.optional')})
-              </label>
-              <div className="relative">
-                <MapPin className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  {...form.register('location')}
-                  placeholder={t('multiBusiness.locationPlaceholder')}
-                  className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
-            </div>
-          </div>
+            </section>
+          )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.currency')}
-              </label>
-              <CurrencySelector
-                value={form.watch('currency')}
-                onChange={(cur) => {
-                  setCurrencyOverridden(true);
-                  form.setValue('currency', cur, { shouldValidate: true });
-                }}
-                ariaLabel={t('onboarding.currency')}
-                searchPlaceholder={t('settings.searchCurrency')}
-              />
-              {suggestedCurrency !== watchedCurrency && (
+          {/* STEP 2: BUSINESS STRUCTURE SELECTION */}
+          {step === 2 && (
+            <section className="space-y-5">
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-display font-extrabold tracking-tight text-[#101B35] dark:text-white">
+                  {t('onboarding.structureQuestion')}
+                </h1>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
+                  {t('onboarding.structureHint')}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {BUSINESS_STRUCTURES.map((opt) => {
+                  const Icon = STRUCTURE_ICONS[opt.id];
+                  const selected = structure === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setStructure(opt.id);
+                        setError(null);
+                      }}
+                      aria-pressed={selected}
+                      className={`w-full text-start rounded-xl border p-4 sm:p-5 flex items-start gap-4 transition-all active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+                        selected
+                          ? 'border-[#079B87] bg-[#079B87]/8 dark:bg-teal-950/45 shadow-sm ring-1 ring-[#079B87]'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div
+                        className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                          selected
+                            ? 'bg-[#079B87] text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-display font-bold text-[#101B35] dark:text-white">
+                            {t(opt.labelKey)}
+                          </span>
+                          <span
+                            className={`w-5 h-5 rounded-full border inline-flex items-center justify-center shrink-0 ${
+                              selected
+                                ? 'border-[#079B87] bg-[#079B87] text-white'
+                                : 'border-slate-300 dark:border-slate-600'
+                            }`}
+                          >
+                            {selected && <Check className="w-3 h-3" strokeWidth={3} />}
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {t(opt.descriptionKey)}
+                        </p>
+                        <p className="text-xs font-medium text-[#079B87] dark:text-teal-400">
+                          {t(opt.highlightsKey)}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => {
-                    setCurrencyOverridden(false);
-                    form.setValue('currency', suggestedCurrency, { shouldValidate: true });
+                    setError(null);
+                    setStep(1);
                   }}
-                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
+                  className="min-h-[48px] px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2"
                 >
-                  <Sparkles className="w-3 h-3" />
-                  <span>
-                    {t('onboarding.useSuggestedCurrency', { currency: suggestedCurrency })}
-                  </span>
+                  <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+                  <span>{t('onboarding.back')}</span>
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={handleNextFromStructure}
+                  className="min-h-[48px] px-6 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <span>{t('onboarding.next')}</span>
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+                </button>
+              </div>
+            </section>
+          )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.timezone')}
-              </label>
-              <TimezoneSelector
-                value={form.watch('timezone')}
-                onChange={(tz) => form.setValue('timezone', tz, { shouldValidate: true })}
-                ariaLabel={t('onboarding.timezone')}
-                searchPlaceholder={t('settings.searchTimezone')}
-              />
-              {form.formState.errors.timezone && (
-                <p className="text-xs text-red-600 mt-1">{form.formState.errors.timezone.message || t('common.required')}</p>
-              )}
-            </div>
+          {/* STEP 3: ESSENTIAL BUSINESS PROFILE */}
+          {step === 3 && (
+            <form onSubmit={(e) => void handleFinalSubmit(e)} className="space-y-5">
+              <div>
+                <h1 className="text-2xl sm:text-3xl font-display font-extrabold tracking-tight text-[#101B35] dark:text-white">
+                  {t('onboarding.profileHeading')}
+                </h1>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
+                  {t('onboarding.profileHint')}
+                </p>
+              </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.dateFormat')}
-              </label>
-              <select
-                {...form.register('dateFormat')}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              >
-                {DATE_FORMATS.map((df) => (
-                  <option key={df} value={df}>
-                    {df}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+              {/* Selected Summary Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                  <span className="font-semibold text-[#101B35] dark:text-white">
+                    {selectedCategoryLabel}
+                  </span>
+                  <span className="text-slate-400">•</span>
+                  <span className="font-medium text-[#079B87] dark:text-teal-400">
+                    {selectedStructureLabel}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStep(1);
+                  }}
+                  className="text-xs font-semibold text-[#079B87] hover:underline"
+                >
+                  {t('onboarding.changeCategory')}
+                </button>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.numberFormat')}
-              </label>
-              <select
-                {...form.register('numberFormat')}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              >
-                {NUMBER_FORMATS.map((nf) => (
-                  <option key={nf.value} value={nf.value}>
-                    {nf.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="biz-name"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+                  >
+                    {t('onboarding.businessName')} *
+                  </label>
+                  <input
+                    id="biz-name"
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={businessName}
+                    onChange={(e) => {
+                      setBusinessName(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder={t('onboarding.businessNamePlaceholder')}
+                    className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                  />
+                </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.lowStock')}
-              </label>
-              <input
-                type="number"
-                {...form.register('lowStockThreshold', { valueAsNumber: true })}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              {form.formState.errors.lowStockThreshold && (
-                <p className="text-xs text-red-600 mt-1">{form.formState.errors.lowStockThreshold.message || t('common.errorOccurred')}</p>
-              )}
-            </div>
-          </div>
+                <div>
+                  <label
+                    htmlFor="biz-country"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+                  >
+                    {t('onboarding.country')} *
+                  </label>
+                  <select
+                    id="biz-country"
+                    value={country}
+                    onChange={(e) => setCountry(e.target.value)}
+                    className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                  >
+                    {GLOBAL_COUNTRIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-          {/* Live Welcome Card Preview before saving */}
-          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {t('settings.previewTitle')}
-              </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {t('settings.previewHint')}
-              </span>
-            </div>
-            <ProfileWelcomeCard
-              displayName={onboardingPreview.displayName}
-              businessName={onboardingPreview.businessName}
-              tagline={onboardingPreview.hasCustomTagline ? onboardingPreview.tagline : undefined}
-              photoUrl={
-                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
-                  ? onboardingPreview.photoUrl
-                  : undefined
-              }
-              preferInitialsFallback={!FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD}
-              greetingText={t('homeFeed.welcomeUser', { name: onboardingPreview.displayName })}
-              defaultTaglineText={t('homeFeed.defaultTagline')}
-              securityBadgeText={t('homeFeed.securityBadge')}
-            />
-          </div>
+                <div>
+                  <label
+                    htmlFor="biz-city"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+                  >
+                    {t('onboarding.cityOrRegion')} *
+                  </label>
+                  <div className="relative">
+                    <MapPin className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="biz-city"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={cityOrRegion}
+                      onChange={(e) => {
+                        setCityOrRegion(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder={t('onboarding.cityOrRegionPlaceholder')}
+                      className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ps-9 pe-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                    />
+                  </div>
+                </div>
 
-          <div className="pt-2 flex justify-end">
-            <button
-              type="submit"
-              disabled={busy || logoUploading || photoUploading}
-              className="px-6 py-2.5 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
-            >
-              {busy ? '...' : t('onboarding.createWorkspace')}
-            </button>
-          </div>
-        </form>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    {t('onboarding.currency')} *
+                  </label>
+                  <CurrencySelector
+                    value={currency}
+                    onChange={(next) => {
+                      setCurrencyOverridden(true);
+                      setCurrency(next);
+                    }}
+                  />
+                  {currencyOverridden && suggestedCurrency !== currency && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrencyOverridden(false);
+                        setCurrency(suggestedCurrency);
+                      }}
+                      className="text-xs font-medium text-[#079B87] hover:underline mt-1.5"
+                    >
+                      {t('onboarding.useSuggestedCurrency', { currency: suggestedCurrency })}
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="owner-name"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200 mb-1.5"
+                  >
+                    {t('onboarding.ownerDisplayName')}
+                  </label>
+                  <input
+                    id="owner-name"
+                    type="text"
+                    maxLength={100}
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="w-full min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                  />
+                </div>
+
+                {FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD && (
+                  <div className="sm:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center gap-4">
+                    <BusinessAvatar
+                      name={businessName || 'NEXORA'}
+                      logoUrl={logoUrl || undefined}
+                      size="lg"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <ImagePlus className="w-4 h-4 text-[#079B87]" />
+                        <span>{t('onboarding.optionalLogo')}</span>
+                      </div>
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleLogoFileChange(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={logoUploading}
+                        onClick={() => logoInputRef.current?.click()}
+                        className="min-h-[38px] px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {logoUploading
+                            ? `${t('onboarding.uploadingLogo')} ${logoUploadPct}%`
+                            : t('onboarding.uploadLogo')}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed bg-slate-50 dark:bg-slate-800/40 rounded-xl px-4 py-3 border border-slate-200/70 dark:border-slate-800">
+                {t('onboarding.optionalLaterNote')}
+              </p>
+
+              <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    setStep(2);
+                  }}
+                  className="min-h-[48px] px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+                  <span>{t('onboarding.back')}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || logoUploading}
+                  className="min-h-[48px] px-6 rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 shadow-sm"
+                >
+                  <span>{busy ? t('onboarding.saving') : t('onboarding.createWorkspace')}</span>
+                  {!busy && <ArrowRight className="w-4 h-4 rtl:rotate-180" />}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     </div>
