@@ -1089,6 +1089,14 @@ export function LogisticsPage() {
             </Link>
 
             <Link
+              to="/nearby"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#101B35] dark:text-slate-100 hover:bg-teal-50/70 dark:hover:bg-slate-800 transition-colors"
+            >
+              <MapPin className="w-3.5 h-3.5 text-[#079B87]" />
+              <span>{t('nearby.navLabel')}</span>
+            </Link>
+
+            <Link
               to="/track"
               target="_blank"
               rel="noopener noreferrer"

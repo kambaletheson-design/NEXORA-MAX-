@@ -160,6 +160,7 @@ export function MorePage() {
                 : []),
               { id: 'cargo', label: t('more.items.cargo'), to: '/logistics?tab=shipments&view=cargo', icon: Package, module: 'tracking', perm: 'logistics' },
               { id: 'publicTrack', label: t('logistics.nx.publicPortalBtn'), to: '/track', icon: Globe, module: 'tracking' },
+              { id: 'nearbyNav', label: t('nearby.navLabel'), to: '/nearby', icon: MapPin, module: 'tracking' },
             ],
           }
         : {
@@ -167,6 +168,7 @@ export function MorePage() {
             title: t('liveTracking.moreCategoryTitle'),
             items: [
               { id: 'liveTrackingMap', label: t('liveTracking.moreOpenLabel'), to: '/track', icon: MapPin, module: 'tracking' },
+              { id: 'nearbyNav', label: t('nearby.navLabel'), to: '/nearby', icon: MapPin, module: 'tracking' },
               { id: 'liveTrackingCreate', label: t('liveTracking.moreCreateLabel'), to: '/track?register=1', icon: Plus, module: 'tracking' },
             ],
           },

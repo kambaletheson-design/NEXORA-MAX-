@@ -147,6 +147,9 @@ const ServiceHubPage = lazyWithRetry(() =>
 const MessagesPage = lazyWithRetry(() =>
   import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })),
 );
+const NearbyNavigationPage = lazyWithRetry(() =>
+  import('./pages/NearbyNavigationPage').then((m) => ({ default: m.NearbyNavigationPage })),
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -542,6 +545,14 @@ function AppRoutes() {
           ) : (
             <Navigate to="/track" replace />
           )
+        }
+      />
+      <Route
+        path="/nearby"
+        element={
+          <AppShell>
+            <NearbyNavigationPage />
+          </AppShell>
         }
       />
       <Route
