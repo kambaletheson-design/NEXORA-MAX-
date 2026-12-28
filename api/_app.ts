@@ -102,6 +102,10 @@ import {
   type ScannedDocumentSummary,
   type ScannedProductDraft,
 } from '../shared/smartScannerEngine.js';
+import {
+  buildMultiSectorAiPromptRules,
+  detectBusinessSector,
+} from '../shared/agriLivestockEngine.js';
 import type {
   Business,
   BusinessNotification,
@@ -6797,15 +6801,32 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           fxContextLine,
         ];
 
+        const detectedSector = detectBusinessSector(
+          typeof businessContext.businessCategory === 'string'
+            ? businessContext.businessCategory
+            : typeof nestedBiz.businessCategory === 'string'
+              ? nestedBiz.businessCategory
+              : typeof businessContext.businessType === 'string'
+                ? businessContext.businessType
+                : '',
+          typeof businessContext.industry === 'string'
+            ? businessContext.industry
+            : typeof nestedBiz.industry === 'string'
+              ? nestedBiz.industry
+              : message,
+        );
+        const multiSectorRules = buildMultiSectorAiPromptRules(detectedSector);
+
         const systemInstruction = requestedBusinessId
           ? [
               'You are NEXORA AI, an intelligent global AI assistant and Business Intelligence advisor inside NEXORA MAX (similar in clarity and natural warmth to ChatGPT).',
               ...conversationalRules,
+              ...multiSectorRules,
               'GLOBAL & BUSINESS CAPABILITIES:',
-              'You can discuss any topic worldwide — business, technology, education, science, agriculture, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
+              'You can discuss any topic worldwide — business, technology, education, science, agriculture, livestock, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
               'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
-              `Required response language is ${targetLanguage} (${langCode}). Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
-              'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.',
+              `Required response language is ${targetLanguage} (${langCode}). Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, expiry dates, livestock records, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+              'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, expiration dates, weather forecasts, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.',
               'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
               'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
               'For debt questions, clearly separate customer receivables (`debtSummary.customerDebts`) from business/supplier payables (`debtSummary.businessDebts`), citing exact amounts and overdue counts in the user’s selected language.',
@@ -6816,9 +6837,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           : [
               'You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).',
               ...conversationalRules,
+              ...multiSectorRules,
               'GLOBAL KNOWLEDGE & SCOPE:',
               `Required response language is ${targetLanguage} (${langCode}). Always reply in ${targetLanguage} even if the user writes in another language.`,
-              'You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.',
+              'You help global users across business strategy, commerce, technology, education, science, agriculture, livestock and animal farming, personal and corporate finance, logistics, and daily work.',
               'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly in ' + targetLanguage + ' that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business workspace.',
             ].join('\n');
 
@@ -8310,28 +8332,29 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         `Analyze ${validatedImages.length} uploaded business document image(s) (indexed 0 to ${validatedImages.length - 1}).`,
         docTypeHint !== 'unknown'
           ? `User document type hint: ${docTypeHint}.`
-          : 'Auto-detect document type: handwritten_list, printed_list, supplier_invoice, purchase_receipt, stock_count_sheet, or unknown.',
+          : 'Auto-detect document type: handwritten_list, printed_list, supplier_invoice, purchase_receipt, stock_count_sheet, product_package, or unknown.',
         `Business default currency: ${existingCurrency}.`,
         `Required language for ALL warnings/notes: ${targetLanguage} (${langCode}). Preserve product names verbatim in their original written language.`,
         'Return strict JSON following the responseSchema.',
       ];
 
       const systemInstruction = [
-        'You are NEXORA AI Smart Scanner, an expert OCR and structured inventory extraction engine for African and international businesses.',
-        'Extract every product line visible in the provided image(s), whether printed, handwritten, tabular, receipt, supplier invoice, or stock-count sheet.',
+        'You are NEXORA AI Smart Scanner, an expert OCR and structured inventory & product-packaging extraction engine for African and international businesses.',
+        'Extract every product line or product label visible in the provided image(s), whether printed, handwritten, tabular, receipt, supplier invoice, stock-count sheet, or product package/label.',
         'CRITICAL ACCURACY RULES:',
         '1. Preserve each product name verbatim in its original language (Swahili, English, French, Arabic, etc.). Do NOT translate product names.',
-        '2. NEVER invent, estimate, or default missing/unreadable quantities, purchase prices, selling prices, or totals to 0. ALWAYS use null when a value is missing, blank, cut off, or illegible.',
+        '2. NEVER invent, estimate, or default missing/unreadable quantities, purchase prices, selling prices, totals, barcodes, batch numbers, or dates to 0 or guesses. ALWAYS use null when a value is missing, blank, cut off, or illegible.',
         '3. Use 0 ONLY when an explicit zero is clearly written on the page.',
         '4. Parse localized number and currency formats accurately (e.g., "15,000", "15.000", "12 500", "12,500/=", "TZS 8,500", "25k"). Output clean numeric values.',
         '5. If the document is a supplier invoice or purchase receipt, unit price is typically costPrice (purchase price), NOT sellingPrice. Leave sellingPrice null unless explicitly listed.',
         '6. Extract supplierName, supplierPhone, invoiceNumber, documentDate (YYYY-MM-DD if clear), currency, subtotal, taxAmount, and totalAmount when visible.',
-        '7. Mark confidence as "low", "medium", or "high" for every row. Put any questionable field names in uncertainFields from: ["name","quantity","costPrice","sellingPrice","lineTotal","unit","sku","math_mismatch"].',
-        '8. If a line is partially blurry, still include it with confidence="low" and note what is unclear so the user can review it before saving.',
-        '9. Extract SKU or barcode strictly when clearly printed/visible; otherwise empty string "".',
-        '10. Record sourcePageIndex (0-based) accurately matching which image each item came from.',
-        '11. If an image is totally unreadable, blurry, or contains no products, return items: [] and add a clear warning explaining why in ' + targetLanguage + '.',
-        '12. NEVER treat a receipt or invoice as a completed sale.',
+        '7. STRICT PACKAGING DATE RULES: Distinguish MANUFACTURING DATE (MFG / MFD / PROD / MAN -> manufacturingDate), BEST-BEFORE DATE (BB / BBE / BEST BEFORE -> bestBeforeDate), and EXPIRATION DATE (EXP / USE BY / EXPIRE -> expiryDate). Output YYYY-MM-DD ONLY when day/month/year are clearly legible. If a date is blurry, incomplete, ambiguous, or missing, return null, put that field name in uncertainFields, and set retakeRecommended: true.',
+        '8. Extract barcode (digits only when clearly readable) and batchNumber (LOT / BATCH / B.NO) strictly when visible; never invent them.',
+        '9. Mark confidence as "low", "medium", or "high" and ocrConfidencePercent (0-100 integer) for every row. Put any questionable field names in uncertainFields from: ["name","quantity","costPrice","sellingPrice","lineTotal","unit","sku","barcode","batchNumber","manufacturingDate","bestBeforeDate","expiryDate","math_mismatch"].',
+        '10. If a line or date stamp is blurry or obscured, include what you can read with confidence="low", retakeRecommended: true, and a concise note explaining what to verify/retake in ' + targetLanguage + '.',
+        '11. Record sourcePageIndex (0-based) accurately matching which image each item came from.',
+        '12. If an image is totally unreadable, blurry, or contains no products, return items: [] and add a clear warning explaining why in ' + targetLanguage + '.',
+        '13. NEVER treat a receipt or invoice as a completed sale.',
       ].join('\n');
 
       const aiRes = await generateAiContent(
@@ -8376,6 +8399,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                       lineTotal: { type: Type.NUMBER, nullable: true },
                       category: { type: Type.STRING, nullable: true },
                       sku: { type: Type.STRING, nullable: true },
+                      barcode: { type: Type.STRING, nullable: true },
+                      batchNumber: { type: Type.STRING, nullable: true },
+                      manufacturingDate: { type: Type.STRING, nullable: true },
+                      bestBeforeDate: { type: Type.STRING, nullable: true },
+                      expiryDate: { type: Type.STRING, nullable: true },
+                      ocrConfidencePercent: { type: Type.INTEGER, nullable: true },
+                      retakeRecommended: { type: Type.BOOLEAN, nullable: true },
                       confidence: { type: Type.STRING },
                       uncertainFields: {
                         type: Type.ARRAY,

@@ -14,7 +14,7 @@ export const FEATURE_FLAGS = {
   ENABLE_NEXORA_SOCIAL: true,
   ENABLE_MARKETPLACE: true,
   ENABLE_COMMUNITY: false,
-  ENABLE_AGRICULTURE_MODULE: false,
+  ENABLE_AGRICULTURE_MODULE: true,
   ENABLE_PROFILE_PHOTO_UPLOAD: true,
   /** Temporarily disabled — FCM Push + In-App Notifications handle daily summaries and alerts. */
   ENABLE_SMS_CHANNEL: false,

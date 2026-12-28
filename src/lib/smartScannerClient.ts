@@ -317,6 +317,8 @@ function docTypeShortLabel(docType: ScannerDocumentType): string {
       return 'Purchase receipt';
     case 'stock_count_sheet':
       return 'Stock-count sheet';
+    case 'product_package':
+      return 'Product package';
     default:
       return 'Scanned document';
   }
@@ -453,6 +455,14 @@ export async function commitScannedInventoryBatch(params: {
         if (documentSummary?.supplierName && !existing.supplierName) {
           productUpdates.supplierName = cleanText(documentSummary.supplierName, 120);
         }
+        if (item.barcode) productUpdates.barcode = cleanText(item.barcode, 64);
+        if (item.batchNumber) productUpdates.batchNumber = cleanText(item.batchNumber, 64);
+        if (item.manufacturingDate) productUpdates.manufacturingDate = cleanText(item.manufacturingDate, 32);
+        if (item.bestBeforeDate) productUpdates.bestBeforeDate = cleanText(item.bestBeforeDate, 32);
+        if (item.expiryDate) {
+          productUpdates.expiryDate = cleanText(item.expiryDate, 32);
+          productUpdates.expiryReviewed = false;
+        }
 
         batch.update(doc(db, 'products', existing.id), productUpdates);
 
@@ -546,6 +556,11 @@ export async function commitScannedInventoryBatch(params: {
         if (documentSummary?.supplierName) {
           productPayload.supplierName = cleanText(documentSummary.supplierName, 120);
         }
+        if (item.barcode) productPayload.barcode = cleanText(item.barcode, 64);
+        if (item.batchNumber) productPayload.batchNumber = cleanText(item.batchNumber, 64);
+        if (item.manufacturingDate) productPayload.manufacturingDate = cleanText(item.manufacturingDate, 32);
+        if (item.bestBeforeDate) productPayload.bestBeforeDate = cleanText(item.bestBeforeDate, 32);
+        if (item.expiryDate) productPayload.expiryDate = cleanText(item.expiryDate, 32);
 
         batch.set(doc(db, 'products', productId), productPayload);
 

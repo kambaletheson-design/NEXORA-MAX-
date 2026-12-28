@@ -38,6 +38,7 @@ import {
   type ScannerDocumentType,
   type ScannerMergeAction,
 } from '../../../shared/smartScannerEngine';
+import { evaluateProductExpiry } from '../../../shared/expiryEngine';
 import { AiFormattedMessage } from '../ai/AiFormattedMessage';
 import {
   WhatsAppDispatchModal,
@@ -57,6 +58,7 @@ interface AiSmartScannerModalProps {
 
 const DOC_TYPES: ScannerDocumentType[] = [
   'unknown',
+  'product_package',
   'handwritten_list',
   'printed_list',
   'supplier_invoice',
@@ -1135,7 +1137,19 @@ export function AiSmartScannerModal({
                               }
                             >
                               {t(`smartScanner.confidence.${item.confidence}`)}
+                              {typeof item.ocrConfidencePercent === 'number'
+                                ? ` (${item.ocrConfidencePercent}%)`
+                                : ''}
                             </span>
+                            {item.retakeRecommended && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-red-700 dark:text-red-400 font-semibold inline-flex items-center gap-1">
+                                  <Camera className="w-3 h-3" />
+                                  {t('expiry.retakeRecommended', { defaultValue: 'Retake clearer photo' })}
+                                </span>
+                              </>
+                            )}
                             {item.uncertainFields.length > 0 && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -1143,7 +1157,7 @@ export function AiSmartScannerModal({
                                   <AlertTriangle className="w-3 h-3" />
                                   {t('smartScanner.review.checkFields')}:{' '}
                                   {item.uncertainFields
-                                    .map((f) => t(`smartScanner.fields.${f}`))
+                                    .map((f) => t(`smartScanner.fields.${f}`, { defaultValue: f }))
                                     .join(', ')}
                                 </span>
                               </>
@@ -1294,6 +1308,108 @@ export function AiSmartScannerModal({
                             </div>
                           </div>
                         </div>
+
+                        {/* Packaging OCR: Barcode, Batch/Lot, Distinct MFG / BB / EXP Dates */}
+                        {(() => {
+                          const todayIso = new Date().toISOString().slice(0, 10);
+                          const shelfInfo = evaluateProductExpiry(
+                            {
+                              expiryDate: item.expiryDate,
+                              bestBeforeDate: item.bestBeforeDate,
+                            },
+                            todayIso,
+                          );
+                          return (
+                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                  {t('expiry.barcode', { defaultValue: 'Barcode' })}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.barcode || ''}
+                                  onChange={(e) =>
+                                    updateItem(item.tempId, { barcode: e.target.value.trim() || undefined })
+                                  }
+                                  placeholder="EAN / UPC"
+                                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono-tabular text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                  {t('expiry.batchNumber', { defaultValue: 'Batch / Lot' })}
+                                </label>
+                                <input
+                                  type="text"
+                                  value={item.batchNumber || ''}
+                                  onChange={(e) =>
+                                    updateItem(item.tempId, { batchNumber: e.target.value || undefined })
+                                  }
+                                  placeholder="LOT / B.NO"
+                                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono-tabular text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                  {t('expiry.mfgDate', { defaultValue: 'MFG Date' })}
+                                </label>
+                                <input
+                                  type="date"
+                                  value={item.manufacturingDate || ''}
+                                  onChange={(e) =>
+                                    updateItem(item.tempId, { manufacturingDate: e.target.value || undefined })
+                                  }
+                                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                  {t('expiry.bestBeforeDate', { defaultValue: 'Best-Before (BB)' })}
+                                </label>
+                                <input
+                                  type="date"
+                                  value={item.bestBeforeDate || ''}
+                                  onChange={(e) =>
+                                    updateItem(item.tempId, { bestBeforeDate: e.target.value || undefined })
+                                  }
+                                  className="w-full min-h-[36px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                                />
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                  {t('expiry.expiryDate', { defaultValue: 'Expiration (EXP)' })}
+                                </label>
+                                <input
+                                  type="date"
+                                  value={item.expiryDate || ''}
+                                  onChange={(e) =>
+                                    updateItem(item.tempId, { expiryDate: e.target.value || undefined })
+                                  }
+                                  className={`w-full min-h-[36px] px-2 rounded-lg border bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#079B87] ${
+                                    shelfInfo.status === 'expired'
+                                      ? 'border-red-500'
+                                      : shelfInfo.status === 'critical'
+                                        ? 'border-amber-500'
+                                        : 'border-slate-300 dark:border-slate-700'
+                                  }`}
+                                />
+                              </div>
+                              {shelfInfo.status !== 'unknown' && shelfInfo.daysRemaining !== null && (
+                                <div className={`sm:col-span-2 lg:col-span-5 text-[11px] font-medium ${
+                                  shelfInfo.status === 'expired'
+                                    ? 'text-red-700 dark:text-red-400'
+                                    : shelfInfo.status === 'critical' || shelfInfo.status === 'warning'
+                                      ? 'text-amber-700 dark:text-amber-400'
+                                      : 'text-emerald-700 dark:text-emerald-400'
+                                }`}>
+                                  {shelfInfo.daysRemaining < 0
+                                    ? `${t('expiry.statusExpired', { defaultValue: 'Expired' })} (${Math.abs(shelfInfo.daysRemaining)}d)`
+                                    : `${t('expiry.shelfLifeRemaining', { defaultValue: 'Shelf life remaining' })}: ${shelfInfo.daysRemaining}d (${shelfInfo.dateKind.toUpperCase()})`}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {/* Raw Line & Explicit Note */}
                         {(item.rawLine || item.note || item.lineTotal !== null) && (

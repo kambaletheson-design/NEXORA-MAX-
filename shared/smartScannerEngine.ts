@@ -1,4 +1,5 @@
 import type { Product } from '../src/types/domain';
+import { normalizeIsoDateCandidate } from './expiryEngine';
 
 export type ScannerDocumentType =
   | 'handwritten_list'
@@ -6,6 +7,7 @@ export type ScannerDocumentType =
   | 'supplier_invoice'
   | 'purchase_receipt'
   | 'stock_count_sheet'
+  | 'product_package'
   | 'unknown';
 
 export type ScannerConfidence = 'high' | 'medium' | 'low';
@@ -18,6 +20,11 @@ export type ScannerUncertainField =
   | 'lineTotal'
   | 'unit'
   | 'sku'
+  | 'barcode'
+  | 'batchNumber'
+  | 'manufacturingDate'
+  | 'bestBeforeDate'
+  | 'expiryDate'
   | 'math_mismatch';
 
 export type ScannerMergeAction = 'create' | 'add_stock' | 'replace_stock' | 'skip';
@@ -46,6 +53,13 @@ export interface ScannedProductDraft {
   lineTotal: number | null;
   category: string;
   sku: string;
+  barcode?: string;
+  batchNumber?: string;
+  manufacturingDate?: string;
+  bestBeforeDate?: string;
+  expiryDate?: string;
+  ocrConfidencePercent?: number;
+  retakeRecommended?: boolean;
   confidence: ScannerConfidence;
   uncertainFields: ScannerUncertainField[];
   rawLine?: string;
@@ -83,6 +97,13 @@ export interface RawScannedItemInput {
   lineTotal?: unknown;
   category?: unknown;
   sku?: unknown;
+  barcode?: unknown;
+  batchNumber?: unknown;
+  manufacturingDate?: unknown;
+  bestBeforeDate?: unknown;
+  expiryDate?: unknown;
+  ocrConfidencePercent?: unknown;
+  retakeRecommended?: unknown;
   confidence?: unknown;
   uncertainFields?: unknown;
   rawLine?: unknown;
@@ -134,6 +155,7 @@ const VALID_DOC_TYPES = new Set<ScannerDocumentType>([
   'supplier_invoice',
   'purchase_receipt',
   'stock_count_sheet',
+  'product_package',
   'unknown',
 ]);
 
@@ -145,6 +167,11 @@ const VALID_UNCERTAIN_FIELDS = new Set<ScannerUncertainField>([
   'lineTotal',
   'unit',
   'sku',
+  'barcode',
+  'batchNumber',
+  'manufacturingDate',
+  'bestBeforeDate',
+  'expiryDate',
   'math_mismatch',
 ]);
 
@@ -382,6 +409,14 @@ export function normalizeScannedItem(params: {
   const unit = normalizeUnitLabel(raw.unit);
   const category = cleanText(raw.category, 64) || 'General';
   const sku = cleanText(raw.sku, 48).toUpperCase();
+  const barcode = cleanText(raw.barcode, 64).replace(/\s+/g, '');
+  const batchNumber = cleanText(raw.batchNumber, 64);
+  const rawMfg = cleanText(raw.manufacturingDate, 32);
+  const rawBb = cleanText(raw.bestBeforeDate, 32);
+  const rawExp = cleanText(raw.expiryDate, 32);
+  const manufacturingDate = rawMfg ? normalizeIsoDateCandidate(rawMfg) || '' : '';
+  const bestBeforeDate = rawBb ? normalizeIsoDateCandidate(rawBb) || '' : '';
+  const expiryDate = rawExp ? normalizeIsoDateCandidate(rawExp) || '' : '';
   const rawLine = cleanText(raw.rawLine, 240);
   const note = cleanText(raw.note, 200);
 
@@ -392,6 +427,9 @@ export function normalizeScannedItem(params: {
       if (VALID_UNCERTAIN_FIELDS.has(cleaned)) uncertainSet.add(cleaned);
     }
   }
+  if (rawMfg && !manufacturingDate) uncertainSet.add('manufacturingDate');
+  if (rawBb && !bestBeforeDate) uncertainSet.add('bestBeforeDate');
+  if (rawExp && !expiryDate) uncertainSet.add('expiryDate');
 
   if (!name || name.includes('?')) uncertainSet.add('name');
   if (quantity === null) uncertainSet.add('quantity');
@@ -426,6 +464,20 @@ export function normalizeScannedItem(params: {
     if (confidence === 'high') confidence = 'medium';
   }
 
+  const rawPct = Number(raw.ocrConfidencePercent);
+  const ocrConfidencePercent = Number.isFinite(rawPct)
+    ? Math.max(0, Math.min(100, Math.round(rawPct)))
+    : confidence === 'high'
+      ? 92
+      : confidence === 'medium'
+        ? 72
+        : 45;
+  const retakeRecommended =
+    Boolean(raw.retakeRecommended) ||
+    ocrConfidencePercent < 60 ||
+    uncertainSet.has('expiryDate') ||
+    uncertainSet.has('bestBeforeDate');
+
   return {
     tempId,
     businessId,
@@ -437,6 +489,13 @@ export function normalizeScannedItem(params: {
     lineTotal,
     category,
     sku,
+    barcode: barcode || undefined,
+    batchNumber: batchNumber || undefined,
+    manufacturingDate: manufacturingDate || undefined,
+    bestBeforeDate: bestBeforeDate || undefined,
+    expiryDate: expiryDate || undefined,
+    ocrConfidencePercent,
+    retakeRecommended,
     confidence,
     uncertainFields: Array.from(uncertainSet),
     rawLine: rawLine || undefined,

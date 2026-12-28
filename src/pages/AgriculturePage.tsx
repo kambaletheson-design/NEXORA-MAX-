@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
-import { MapPin, Plus, Sprout, Trash2, TrendingUp, X } from 'lucide-react';
+import { Brain, MapPin, Plus, Sprout, Trash2, TrendingUp, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { LivestockPanel } from '../components/agriculture/LivestockPanel';
 import {
   createCrop,
   createFarm,
@@ -70,20 +71,23 @@ export function AgriculturePage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
-  const [tab, setTab] = useState<'farms' | 'crops' | 'harvests' | 'stock'>(
-    initialTab === 'crops' || initialTab === 'harvests' || initialTab === 'stock'
+  const [tab, setTab] = useState<'farms' | 'crops' | 'harvests' | 'livestock' | 'stock'>(
+    initialTab === 'crops' ||
+      initialTab === 'harvests' ||
+      initialTab === 'livestock' ||
+      initialTab === 'stock'
       ? initialTab
       : 'farms',
   );
 
   useEffect(() => {
     const qp = searchParams.get('tab');
-    if (qp === 'farms' || qp === 'crops' || qp === 'harvests' || qp === 'stock') {
+    if (qp === 'farms' || qp === 'crops' || qp === 'harvests' || qp === 'livestock' || qp === 'stock') {
       setTab(qp);
     }
   }, [searchParams]);
 
-  const selectTab = (next: 'farms' | 'crops' | 'harvests' | 'stock') => {
+  const selectTab = (next: 'farms' | 'crops' | 'harvests' | 'livestock' | 'stock') => {
     setTab(next);
     setSearchParams({ tab: next }, { replace: true });
   };
@@ -289,21 +293,30 @@ export function AgriculturePage() {
         title={t('agriculture.title')}
         subtitle={t('agriculture.subtitle')}
         actions={
-          tab !== 'stock' ? (
-            <button
-              type="button"
-              disabled={tab === 'crops' && farms.length === 0}
-              onClick={openModal}
-              className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-xl disabled:opacity-50 text-xs font-semibold transition-colors ${agroTheme.primaryBtn}`}
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/ai"
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-950/70 transition-colors"
             >
-              <Plus className="w-4 h-4" />
-              {tab === 'farms'
-                ? t('agriculture.addFarm')
-                : tab === 'crops'
-                  ? t('agriculture.addCrop')
-                  : t('agriculture.addHarvest')}
-            </button>
-          ) : undefined
+              <Brain className="w-4 h-4" />
+              {t('agriUpgrade.askAiBtn', { defaultValue: 'Ask Agri & Livestock AI' })}
+            </Link>
+            {tab !== 'stock' && tab !== 'livestock' && (
+              <button
+                type="button"
+                disabled={tab === 'crops' && farms.length === 0}
+                onClick={openModal}
+                className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-xl disabled:opacity-50 text-xs font-semibold transition-colors ${agroTheme.primaryBtn}`}
+              >
+                <Plus className="w-4 h-4" />
+                {tab === 'farms'
+                  ? t('agriculture.addFarm')
+                  : tab === 'crops'
+                    ? t('agriculture.addCrop')
+                    : t('agriculture.addHarvest')}
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -349,6 +362,7 @@ export function AgriculturePage() {
             { key: 'farms', label: t('agriculture.farmsTab') },
             { key: 'crops', label: t('agriculture.cropsTab') },
             { key: 'harvests', label: t('agriculture.harvestsTab') },
+            { key: 'livestock', label: t('livestock.tabLabel', { defaultValue: 'Livestock' }) },
             { key: 'stock', label: t('agriculture.agroStockTab') },
           ] as const
         ).map((item) => (
@@ -527,6 +541,8 @@ export function AgriculturePage() {
             </table>
           </div>
         )
+      ) : tab === 'livestock' ? (
+        <LivestockPanel />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 nx-card-hover ${agroTheme.cardHoverBorder}`}>

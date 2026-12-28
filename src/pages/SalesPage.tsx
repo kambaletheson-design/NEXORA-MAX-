@@ -42,6 +42,11 @@ import {
 import { downloadCsv, generateEntityId, roundCurrency } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
+  DEFAULT_EXPIRY_ALERT_CONFIG,
+  evaluateProductExpiry,
+  normalizeExpiryAlertConfig,
+} from '../../shared/expiryEngine';
+import {
   computeSaleAmounts,
   MAX_FINANCIAL_AMOUNT,
   parseFormattedMoneyInput,
@@ -451,6 +456,24 @@ export function SalesPage() {
           requested: '1',
           available: '0',
           unit: prod.unit || 'pcs',
+        }),
+      );
+      return;
+    }
+    let expiryCfg = DEFAULT_EXPIRY_ALERT_CONFIG;
+    try {
+      const rawCfg = localStorage.getItem(`nexora_expiry_cfg_${activeBusiness?.id || 'default'}`);
+      if (rawCfg) expiryCfg = normalizeExpiryAlertConfig(JSON.parse(rawCfg));
+    } catch {
+      // use defaults
+    }
+    const expiryInfo = evaluateProductExpiry(prod, todayBizDate, expiryCfg);
+    if (expiryInfo.isSaleBlocked) {
+      showSaleValidationError(
+        t('expiry.saleBlockedWarning', {
+          product: prod.name,
+          date: expiryInfo.referenceDate || prod.expiryDate || '',
+          defaultValue: `${prod.name} is expired (${expiryInfo.referenceDate || ''}) and cannot be sold until reviewed in Inventory.`,
         }),
       );
       return;

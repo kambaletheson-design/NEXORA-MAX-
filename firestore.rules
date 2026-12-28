@@ -136,14 +136,14 @@ service cloud.firestore {
 
     function canBizCreate(perm) {
       return matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, perm));
     }
 
     function sameBizCore() {
       return incoming().id == existing().id && incoming().businessId == existing().businessId
         && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        && tsKeep();
     }
 
     function canBizRead(perm) {
@@ -624,7 +624,7 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if canBizRead2('inventory', 'sales');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'companyId', 'branchId', 'departmentId', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'manufacturingDate', 'bestBeforeDate', 'batchNumber', 'barcode', 'expiryReviewed', 'companyId', 'branchId', 'departmentId', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == productId && isValidId(productId)
         && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity) && isNum(incoming().minStockLevel)
         && incoming().status in ['active', 'archived']
@@ -645,7 +645,7 @@ service cloud.firestore {
           && (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory'))
           && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity)
           && incoming().status in ['active', 'archived']
-          && diffOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'companyId', 'branchId', 'departmentId', 'status', 'updatedAt'])
+          && diffOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'manufacturingDate', 'bestBeforeDate', 'batchNumber', 'barcode', 'expiryReviewed', 'companyId', 'branchId', 'departmentId', 'status', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -801,37 +801,40 @@ service cloud.firestore {
       allow delete: if canBizDelete();
     }
 
+    function canInvCreate(id, keys) {
+      return isVerifiedUser() && incoming().keys().hasOnly(keys) && incoming().id == id && isValidId(id) && canBizCreate('inventory');
+    }
+
     match /farms/{farmId} {
       allow read: if canBizRead('inventory');
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'location', 'size', 'sizeUnit', 'managerName', 'createdAt', 'updatedAt'])
-        && incoming().id == farmId && isValidId(farmId)
-        && isNum(incoming().size) && incoming().size > 0 && incoming().sizeUnit in ['acres', 'hectares']
-        && canBizCreate('inventory');
+      allow create: if canInvCreate(farmId, ['id', 'businessId', 'ownerId', 'createdBy', 'name', 'location', 'size', 'sizeUnit', 'managerName', 'createdAt', 'updatedAt'])
+        && isNum(incoming().size) && incoming().size > 0 && incoming().sizeUnit in ['acres', 'hectares'];
       allow update: if isVerifiedUser() && canBizUpdate('inventory', ['name', 'location', 'size', 'sizeUnit', 'managerName', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
     match /crops/{cropId} {
       allow read: if canBizRead('inventory');
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'farmId', 'farmName', 'cropName', 'variety', 'areaPlanted', 'plantedDate', 'expectedHarvestDate', 'status', 'createdAt', 'updatedAt'])
-        && incoming().id == cropId && isValidId(cropId)
-        && isNum(incoming().areaPlanted) && incoming().areaPlanted > 0 && incoming().status in ['growing', 'ready', 'harvested']
-        && canBizCreate('inventory');
+      allow create: if canInvCreate(cropId, ['id', 'businessId', 'ownerId', 'createdBy', 'farmId', 'farmName', 'cropName', 'variety', 'areaPlanted', 'plantedDate', 'expectedHarvestDate', 'status', 'createdAt', 'updatedAt'])
+        && isNum(incoming().areaPlanted) && incoming().areaPlanted > 0 && incoming().status in ['growing', 'ready', 'harvested'];
       allow update: if isVerifiedUser() && canBizUpdate('inventory', ['cropName', 'variety', 'areaPlanted', 'expectedHarvestDate', 'status', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
     match /harvests/{harvestId} {
       allow read: if canBizRead('inventory');
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'farmName', 'cropName', 'quantity', 'unit', 'qualityGrade', 'estimatedValue', 'currency', 'harvestDate', 'createdAt', 'updatedAt'])
-        && incoming().id == harvestId && isValidId(harvestId)
+      allow create: if canInvCreate(harvestId, ['id', 'businessId', 'ownerId', 'createdBy', 'farmName', 'cropName', 'quantity', 'unit', 'qualityGrade', 'estimatedValue', 'currency', 'harvestDate', 'createdAt', 'updatedAt'])
         && isNum(incoming().quantity) && incoming().quantity > 0 && isNum(incoming().estimatedValue)
-        && incoming().qualityGrade in ['Grade A', 'Grade B', 'Grade C']
-        && canBizCreate('inventory');
+        && incoming().qualityGrade in ['Grade A', 'Grade B', 'Grade C'];
       allow update: if false;
+      allow delete: if canBizDelete();
+    }
+
+    match /livestock_records/{recordId} {
+      allow read: if canBizRead('inventory');
+      allow create: if canInvCreate(recordId, ['id', 'businessId', 'ownerId', 'createdBy', 'name', 'species', 'breed', 'tagNumber', 'count', 'healthStatus', 'feedingPlan', 'breedingNotes', 'lastVaccinationDate', 'nextVaccinationDate', 'vetAppointmentDate', 'vetNotes', 'location', 'createdAt', 'updatedAt'])
+        && isNum(incoming().count) && incoming().count >= 0;
+      allow update: if isVerifiedUser() && canBizUpdate('inventory', ['name', 'species', 'breed', 'tagNumber', 'count', 'healthStatus', 'feedingPlan', 'breedingNotes', 'lastVaccinationDate', 'nextVaccinationDate', 'vetAppointmentDate', 'vetNotes', 'location', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
@@ -1016,7 +1019,7 @@ service cloud.firestore {
     match /marketplace_listings/{listingId} {
       allow read: if (isSignedIn() && resource.data.status == 'active' && (!('moderationStatus' in resource.data) || resource.data.moderationStatus == 'active')) || canBizRead('sales');
       allow create: if isActiveUser()
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'moderationStatus', 'avgRating', 'reviewCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'region', 'district', 'sellerRoleType', 'negotiable', 'deliveryOptions', 'agriSubcategory', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'moderationStatus', 'avgRating', 'reviewCount', 'createdAt', 'updatedAt'])
         && incoming().id == listingId && isValidId(listingId)
         && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 140
         && incoming().listingType in ['agricultural', 'wholesale', 'industrial']
@@ -1037,7 +1040,7 @@ service cloud.firestore {
           && (!('moderationStatus' in incoming()) || incoming().moderationStatus in ['active', 'removed'])
           && incoming().status in ['active', 'paused', 'sold_out']
           && diffOnly(['moderationStatus', 'status', 'updatedAt']))
-        || (canBizUpdate('sales', ['title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'updatedAt'])
+        || (canBizUpdate('sales', ['title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'region', 'district', 'sellerRoleType', 'negotiable', 'deliveryOptions', 'agriSubcategory', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'updatedAt'])
           && isNum(incoming().unitPrice) && incoming().unitPrice >= 0
           && isNum(incoming().availableQty) && incoming().availableQty >= 0
           && incoming().status in ['active', 'paused', 'sold_out']

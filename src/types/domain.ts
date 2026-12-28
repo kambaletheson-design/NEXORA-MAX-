@@ -792,6 +792,11 @@ export interface Product {
   imageUrl?: string;
   dateAdded?: string;
   expiryDate?: string;
+  manufacturingDate?: string;
+  bestBeforeDate?: string;
+  batchNumber?: string;
+  barcode?: string;
+  expiryReviewed?: boolean;
   companyId?: string;
   branchId?: string;
   departmentId?: string;
@@ -1253,6 +1258,12 @@ export interface MarketplaceListing {
   contactEmail?: string;
   contactWhatsApp?: string;
   availability?: MarketplaceAvailability;
+  sellerRoleType?: string;
+  region?: string;
+  district?: string;
+  negotiable?: boolean;
+  deliveryOptions?: string;
+  agriSubcategory?: string;
   moderationStatus?: 'active' | 'removed';
   avgRating?: number;
   reviewCount?: number;

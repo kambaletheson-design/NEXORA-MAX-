@@ -761,6 +761,10 @@ export async function createProduct(params: {
   imageFile?: File | null;
   dateAdded?: string;
   expiryDate?: string;
+  manufacturingDate?: string;
+  bestBeforeDate?: string;
+  batchNumber?: string;
+  barcode?: string;
   onUploadProgress?: (pct: number) => void;
   clientTxId?: string;
 }): Promise<OfflineMutationResult> {
@@ -797,6 +801,18 @@ export async function createProduct(params: {
         };
         if (cleanExpiryDate) {
           payload.expiryDate = cleanExpiryDate;
+        }
+        if (params.manufacturingDate?.trim()) {
+          payload.manufacturingDate = clampStr(params.manufacturingDate.trim(), 32);
+        }
+        if (params.bestBeforeDate?.trim()) {
+          payload.bestBeforeDate = clampStr(params.bestBeforeDate.trim(), 32);
+        }
+        if (params.batchNumber?.trim()) {
+          payload.batchNumber = clampStr(params.batchNumber.trim(), 64);
+        }
+        if (params.barcode?.trim()) {
+          payload.barcode = clampStr(params.barcode.trim(), 64);
         }
         if (params.supplierName && params.supplierName.trim()) {
           payload.supplierName = clampStr(params.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX);
@@ -838,6 +854,11 @@ export async function updateProduct(
     supplierName?: string;
     imageUrl?: string;
     expiryDate?: string;
+    manufacturingDate?: string;
+    bestBeforeDate?: string;
+    batchNumber?: string;
+    barcode?: string;
+    expiryReviewed?: boolean;
     status: 'active' | 'archived';
   },
   actorUid: string,
@@ -878,6 +899,27 @@ export async function updateProduct(
           const cleanExp = updates.expiryDate.trim();
           updatePayload.expiryDate =
             cleanExp.length >= 8 ? clampStr(cleanExp, 32) : deleteField();
+        }
+        if (updates.manufacturingDate !== undefined) {
+          const cleanMfg = updates.manufacturingDate.trim();
+          updatePayload.manufacturingDate =
+            cleanMfg.length >= 8 ? clampStr(cleanMfg, 32) : deleteField();
+        }
+        if (updates.bestBeforeDate !== undefined) {
+          const cleanBb = updates.bestBeforeDate.trim();
+          updatePayload.bestBeforeDate =
+            cleanBb.length >= 8 ? clampStr(cleanBb, 32) : deleteField();
+        }
+        if (updates.batchNumber !== undefined) {
+          const cleanBatch = updates.batchNumber.trim();
+          updatePayload.batchNumber = cleanBatch ? clampStr(cleanBatch, 64) : deleteField();
+        }
+        if (updates.barcode !== undefined) {
+          const cleanBar = updates.barcode.trim();
+          updatePayload.barcode = cleanBar ? clampStr(cleanBar, 64) : deleteField();
+        }
+        if (updates.expiryReviewed !== undefined) {
+          updatePayload.expiryReviewed = Boolean(updates.expiryReviewed);
         }
         batch.update(doc(db, 'products', product.id), updatePayload);
         batch.set(doc(db, 'audit_logs', logId), {
@@ -3512,6 +3554,12 @@ export async function createMarketplaceListing(params: {
   videoUrl?: string;
   videoPosterUrl?: string;
   city?: string;
+  region?: string;
+  district?: string;
+  sellerRoleType?: MarketplaceListing['sellerRoleType'];
+  negotiable?: boolean;
+  deliveryOptions?: string;
+  agriSubcategory?: string;
   contactPhone?: string;
   contactEmail?: string;
   contactWhatsApp?: string;
@@ -3560,6 +3608,12 @@ export async function createMarketplaceListing(params: {
     payload.videoPosterUrl = params.videoPosterUrl.slice(0, 1500);
   }
   if (params.city?.trim()) payload.city = clampStr(params.city.trim(), 100);
+  if (params.region?.trim()) payload.region = clampStr(params.region.trim(), 80);
+  if (params.district?.trim()) payload.district = clampStr(params.district.trim(), 80);
+  if (params.sellerRoleType) payload.sellerRoleType = params.sellerRoleType;
+  if (typeof params.negotiable === 'boolean') payload.negotiable = params.negotiable;
+  if (params.deliveryOptions?.trim()) payload.deliveryOptions = clampStr(params.deliveryOptions.trim(), 160);
+  if (params.agriSubcategory?.trim()) payload.agriSubcategory = clampStr(params.agriSubcategory.trim(), 64);
   if (params.contactPhone?.trim()) payload.contactPhone = clampStr(params.contactPhone.trim(), 40);
   if (params.contactEmail?.trim()) payload.contactEmail = clampStr(params.contactEmail.trim(), 160);
   if (params.contactWhatsApp?.trim()) payload.contactWhatsApp = clampStr(params.contactWhatsApp.trim(), 40);
@@ -3615,6 +3669,12 @@ export async function updateMarketplaceListing(
       | 'videoUrl'
       | 'videoPosterUrl'
       | 'city'
+      | 'region'
+      | 'district'
+      | 'sellerRoleType'
+      | 'negotiable'
+      | 'deliveryOptions'
+      | 'agriSubcategory'
       | 'contactPhone'
       | 'contactEmail'
       | 'contactWhatsApp'
@@ -3646,6 +3706,12 @@ export async function updateMarketplaceListing(
   if (patch.videoUrl !== undefined) payload.videoUrl = patch.videoUrl.slice(0, 1500);
   if (patch.videoPosterUrl !== undefined) payload.videoPosterUrl = patch.videoPosterUrl.slice(0, 1500);
   if (patch.city !== undefined) payload.city = clampStr(patch.city.trim(), 100);
+  if (patch.region !== undefined) payload.region = clampStr(patch.region.trim(), 80);
+  if (patch.district !== undefined) payload.district = clampStr(patch.district.trim(), 80);
+  if (patch.sellerRoleType !== undefined) payload.sellerRoleType = patch.sellerRoleType;
+  if (typeof patch.negotiable === 'boolean') payload.negotiable = patch.negotiable;
+  if (patch.deliveryOptions !== undefined) payload.deliveryOptions = clampStr(patch.deliveryOptions.trim(), 160);
+  if (patch.agriSubcategory !== undefined) payload.agriSubcategory = clampStr(patch.agriSubcategory.trim(), 64);
   if (patch.contactPhone !== undefined) payload.contactPhone = clampStr(patch.contactPhone.trim(), 40);
   if (patch.contactEmail !== undefined) payload.contactEmail = clampStr(patch.contactEmail.trim(), 160);
   if (patch.contactWhatsApp !== undefined) payload.contactWhatsApp = clampStr(patch.contactWhatsApp.trim(), 40);

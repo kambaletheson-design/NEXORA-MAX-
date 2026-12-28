@@ -17,6 +17,12 @@ import {
   MARKETPLACE_MAX_VIDEO_BYTES,
   type CategoryLike,
 } from '../../../shared/marketplaceEngine';
+import {
+  AGRI_SELLER_ROLE_TYPES,
+  EAST_AFRICA_MARKETS,
+  findPossibleDuplicateListing,
+  type AgriSellerRoleType,
+} from '../../../shared/agriLivestockEngine';
 import { SUPPORTED_CURRENCIES } from '../../types/domain';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSocialUpload } from '../../contexts/SocialUploadContext';
@@ -82,7 +88,7 @@ export function ListingFormModal({
   onSaved,
 }: ListingFormModalProps) {
   const { t } = useTranslation();
-  const { user, activeBusiness } = useAuth();
+  const { user, activeBusiness, marketplaceListings } = useAuth();
   const { registerExternalJob, updateExternalJob } = useSocialUpload();
 
   const availableCategories = (categories && categories.length > 0
@@ -101,6 +107,12 @@ export function ListingFormModal({
   const [minOrderQty, setMinOrderQty] = useState('1');
   const [availability, setAvailability] = useState<MarketplaceAvailability>('in_stock');
   const [city, setCity] = useState('');
+  const [region, setRegion] = useState('');
+  const [district, setDistrict] = useState('');
+  const [sellerRoleType, setSellerRoleType] = useState<AgriSellerRoleType | ''>('');
+  const [negotiable, setNegotiable] = useState(false);
+  const [deliveryOptions, setDeliveryOptions] = useState('');
+  const [agriSubcategory, setAgriSubcategory] = useState('');
   const [originCountry, setOriginCountry] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [contactWhatsApp, setContactWhatsApp] = useState('');
@@ -128,6 +140,12 @@ export function ListingFormModal({
       setMinOrderQty(String(editingListing.minOrderQty ?? 1));
       setAvailability(editingListing.availability || 'in_stock');
       setCity(editingListing.city || '');
+      setRegion(editingListing.region || '');
+      setDistrict(editingListing.district || '');
+      setSellerRoleType((editingListing.sellerRoleType as AgriSellerRoleType) || '');
+      setNegotiable(Boolean(editingListing.negotiable));
+      setDeliveryOptions(editingListing.deliveryOptions || '');
+      setAgriSubcategory(editingListing.agriSubcategory || '');
       setOriginCountry(editingListing.originCountry || '');
       setContactPhone(editingListing.contactPhone || '');
       setContactWhatsApp(editingListing.contactWhatsApp || '');
@@ -165,6 +183,12 @@ export function ListingFormModal({
       setMinOrderQty('1');
       setAvailability('in_stock');
       setCity('');
+      setRegion('');
+      setDistrict('');
+      setSellerRoleType('');
+      setNegotiable(false);
+      setDeliveryOptions('');
+      setAgriSubcategory('');
       setOriginCountry(activeBusiness?.country || '');
       setContactPhone(activeBusiness?.phone || '');
       setContactWhatsApp(activeBusiness?.phone || '');
@@ -530,6 +554,27 @@ export function ListingFormModal({
     const confirmedPosterUrl =
       video?.posterUrl?.startsWith('https://') ? video.posterUrl : '';
 
+    if (!editingListing && activeBusiness) {
+      const dup = findPossibleDuplicateListing(
+        marketplaceListings,
+        {
+          businessId: activeBusiness.id,
+          title: title.trim(),
+          category,
+          unit: unit.trim() || 'Unit',
+        },
+      );
+      if (dup) {
+        setErrorMsg(
+          t('agriConnect.duplicateListingWarning', {
+            title: dup.title,
+            defaultValue: `A very similar listing already exists ("${dup.title}"). Please edit the existing listing instead of creating a duplicate.`,
+          }),
+        );
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       if (editingListing) {
@@ -543,6 +588,12 @@ export function ListingFormModal({
           minOrderQty: parsedMoq,
           originCountry: originCountry.trim() || activeBusiness.country || 'Global',
           city: city.trim(),
+          region: region.trim(),
+          district: district.trim(),
+          sellerRoleType: sellerRoleType || undefined,
+          negotiable,
+          deliveryOptions: deliveryOptions.trim(),
+          agriSubcategory: agriSubcategory.trim(),
           currency,
           description: description.trim(),
           imageUrls: confirmedImages,
@@ -577,6 +628,12 @@ export function ListingFormModal({
           sellerName: activeBusiness.name,
           originCountry: originCountry.trim() || activeBusiness.country || 'Global',
           city: city.trim() || undefined,
+          region: region.trim() || undefined,
+          district: district.trim() || undefined,
+          sellerRoleType: sellerRoleType || undefined,
+          negotiable,
+          deliveryOptions: deliveryOptions.trim() || undefined,
+          agriSubcategory: agriSubcategory.trim() || undefined,
           currency,
           description: description.trim() || undefined,
           imageUrls: confirmedImages,
@@ -940,12 +997,100 @@ export function ListingFormModal({
               </label>
               <input
                 required
+                list="nx-east-africa-countries"
                 value={originCountry}
                 onChange={(e) => setOriginCountry(e.target.value)}
                 maxLength={80}
-                placeholder="e.g., Tanzania, Kenya, Nigeria, UAE"
+                placeholder="e.g., Tanzania, Kenya, Uganda, Rwanda"
                 className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
+              <datalist id="nx-east-africa-countries">
+                {EAST_AFRICA_MARKETS.map((m) => (
+                  <option key={m.code} value={m.name} />
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t('agriConnect.region', { defaultValue: 'Region / Province' })}
+              </label>
+              <input
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                maxLength={80}
+                placeholder="e.g., Arusha, Morogoro, Nakuru"
+                className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t('agriConnect.district', { defaultValue: 'District / County' })}
+              </label>
+              <input
+                value={district}
+                onChange={(e) => setDistrict(e.target.value)}
+                maxLength={80}
+                placeholder="e.g., Karatu, Mvomero, Naivasha"
+                className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t('agriConnect.sellerRoleLabel', { defaultValue: 'Seller Profile Type' })}
+              </label>
+              <select
+                value={sellerRoleType}
+                onChange={(e) => setSellerRoleType(e.target.value as AgriSellerRoleType | '')}
+                className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="">{t('agriConnect.allRoles', { defaultValue: 'Standard seller' })}</option>
+                {AGRI_SELLER_ROLE_TYPES.map((role) => (
+                  <option key={role} value={role}>
+                    {t(`agriConnect.roles.${role}`, { defaultValue: role.replace(/_/g, ' ') })}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t('agriConnect.deliveryOptions', { defaultValue: 'Delivery / Pickup Options' })}
+              </label>
+              <input
+                value={deliveryOptions}
+                onChange={(e) => setDeliveryOptions(e.target.value)}
+                maxLength={160}
+                placeholder="Farm pickup, Regional truck, NEXORA TRACK"
+                className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t('agriConnect.agriSubcategory', { defaultValue: 'Crop / Livestock Subtype' })}
+              </label>
+              <input
+                value={agriSubcategory}
+                onChange={(e) => setAgriSubcategory(e.target.value)}
+                maxLength={64}
+                placeholder="Maize, Coffee, Goats, Dairy, Fertilizer"
+                className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <label className="inline-flex items-center gap-2 min-h-[44px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold cursor-pointer w-full">
+                <input
+                  type="checkbox"
+                  checked={negotiable}
+                  onChange={(e) => setNegotiable(e.target.checked)}
+                  className="w-4 h-4 accent-[#079B87]"
+                />
+                <span>{t('agriConnect.negotiable', { defaultValue: 'Price negotiable via NEXORA CONNECT' })}</span>
+              </label>
             </div>
 
             <div>

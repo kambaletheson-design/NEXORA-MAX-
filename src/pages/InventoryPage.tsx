@@ -59,6 +59,14 @@ import {
   deleteProduct,
   updateProduct,
 } from '../services/firestoreService';
+import { setProductExpiryReviewed } from '../services/livestockService';
+import {
+  DEFAULT_EXPIRY_ALERT_CONFIG,
+  evaluateProductExpiry,
+  normalizeExpiryAlertConfig,
+  summarizeInventoryExpiryAlerts,
+  type ExpiryAlertConfig,
+} from '../../shared/expiryEngine';
 import type { Product } from '../types/domain';
 
 const INVENTORY_PAGE_SIZE = 20;
@@ -74,6 +82,10 @@ interface ProductFormState {
   unit: string;
   supplierName: string;
   expiryDate: string;
+  manufacturingDate: string;
+  bestBeforeDate: string;
+  batchNumber: string;
+  barcode: string;
   imageUrl: string;
 }
 
@@ -128,6 +140,10 @@ export function InventoryPage() {
     unit: 'pcs',
     supplierName: '',
     expiryDate: '',
+    manufacturingDate: '',
+    bestBeforeDate: '',
+    batchNumber: '',
+    barcode: '',
     imageUrl: '',
   });
   const [fieldErrors, setFieldErrors] = useState<ProductFieldErrors>({});
@@ -197,9 +213,44 @@ export function InventoryPage() {
     return Array.from(set).sort();
   }, [products, t]);
 
+  const expiryCfgKey = `nexora_expiry_cfg_${activeBusiness?.id || 'default'}`;
+  const [expiryConfig, setExpiryConfig] = useState<ExpiryAlertConfig>(() => {
+    try {
+      const raw = localStorage.getItem(`nexora_expiry_cfg_${activeBusiness?.id || 'default'}`);
+      return raw ? normalizeExpiryAlertConfig(JSON.parse(raw)) : DEFAULT_EXPIRY_ALERT_CONFIG;
+    } catch {
+      return DEFAULT_EXPIRY_ALERT_CONFIG;
+    }
+  });
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(expiryCfgKey);
+      setExpiryConfig(
+        raw ? normalizeExpiryAlertConfig(JSON.parse(raw)) : DEFAULT_EXPIRY_ALERT_CONFIG,
+      );
+    } catch {
+      setExpiryConfig(DEFAULT_EXPIRY_ALERT_CONFIG);
+    }
+  }, [expiryCfgKey]);
+  const updateExpiryConfig = (patch: Partial<ExpiryAlertConfig>) => {
+    setExpiryConfig((prev) => {
+      const next = normalizeExpiryAlertConfig({ ...prev, ...patch });
+      try {
+        localStorage.setItem(expiryCfgKey, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const expirySummary = useMemo(
+    () => summarizeInventoryExpiryAlerts(products, todayBizDate, expiryConfig),
+    [products, todayBizDate, expiryConfig],
+  );
   const expiryWindowDays = Math.max(
     1,
-    Math.min(365, Math.round(notificationPreferences?.expiryAlertDays || 30)),
+    Math.min(365, Math.round(expiryConfig.upcomingDays || notificationPreferences?.expiryAlertDays || 90)),
   );
   const expiryCutoffIso = useMemo(() => {
     const dt = new Date(`${todayBizDate}T12:00:00Z`);
@@ -209,10 +260,12 @@ export function InventoryPage() {
   }, [todayBizDate, expiryWindowDays]);
 
   const getProductExpiryState = (p: Product): 'expired' | 'expiring_soon' | 'ok' | null => {
-    if (!p.expiryDate || p.expiryDate.trim().length < 8) return null;
-    const exp = p.expiryDate.slice(0, 10);
-    if (exp <= todayBizDate) return 'expired';
-    if (exp <= expiryCutoffIso) return 'expiring_soon';
+    const ev = evaluateProductExpiry(p, todayBizDate, expiryConfig);
+    if (ev.status === 'unknown') return null;
+    if (ev.status === 'expired') return 'expired';
+    if (ev.status === 'critical' || ev.status === 'warning' || ev.status === 'upcoming') {
+      return 'expiring_soon';
+    }
     return 'ok';
   };
 
@@ -223,19 +276,20 @@ export function InventoryPage() {
       if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
       if (lowStockOnly && p.quantity > p.minStockLevel) return false;
       if (expiringOnly) {
-        if (!p.expiryDate || p.expiryDate.trim().length < 8) return false;
-        const exp = p.expiryDate.slice(0, 10);
-        if (exp > expiryCutoffIso) return false;
+        const ev = evaluateProductExpiry(p, todayBizDate, expiryConfig);
+        if (ev.status === 'unknown' || ev.status === 'ok') return false;
       }
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.barcode || '').toLowerCase().includes(q) ||
+        (p.batchNumber || '').toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
         (p.supplierName || '').toLowerCase().includes(q)
       );
     });
-  }, [products, search, categoryFilter, lowStockOnly, expiringOnly, expiryCutoffIso]);
+  }, [products, search, categoryFilter, lowStockOnly, expiringOnly, todayBizDate, expiryConfig]);
 
   useEffect(() => {
     setInventoryPage(1);
@@ -303,6 +357,10 @@ export function InventoryPage() {
       unit: saved?.data?.unit || 'pcs',
       supplierName: saved?.data?.supplierName || '',
       expiryDate: saved?.data?.expiryDate || '',
+      manufacturingDate: '',
+      bestBeforeDate: '',
+      batchNumber: '',
+      barcode: '',
       imageUrl: '',
     });
     setModalOpen(true);
@@ -352,6 +410,10 @@ export function InventoryPage() {
       unit: product.unit || 'pcs',
       supplierName: product.supplierName || '',
       expiryDate: product.expiryDate || '',
+      manufacturingDate: product.manufacturingDate || '',
+      bestBeforeDate: product.bestBeforeDate || '',
+      batchNumber: product.batchNumber || '',
+      barcode: product.barcode || '',
       imageUrl: product.imageUrl || '',
     });
     setModalOpen(true);
@@ -486,6 +548,10 @@ export function InventoryPage() {
             minStockLevel: resolvedMinStock,
             supplierName: formState.supplierName.trim() || undefined,
             expiryDate: formState.expiryDate.trim(),
+            manufacturingDate: formState.manufacturingDate.trim(),
+            bestBeforeDate: formState.bestBeforeDate.trim(),
+            batchNumber: formState.batchNumber.trim(),
+            barcode: formState.barcode.trim(),
             imageUrl: selectedImageFile ? undefined : formState.imageUrl,
             status: 'active',
           },
@@ -517,6 +583,10 @@ export function InventoryPage() {
           minStockLevel: resolvedMinStock,
           supplierName: formState.supplierName.trim() || undefined,
           expiryDate: formState.expiryDate.trim() || undefined,
+          manufacturingDate: formState.manufacturingDate.trim() || undefined,
+          bestBeforeDate: formState.bestBeforeDate.trim() || undefined,
+          batchNumber: formState.batchNumber.trim() || undefined,
+          barcode: formState.barcode.trim() || undefined,
           imageFile: selectedImageFile,
           dateAdded: todayBizDate,
           onUploadProgress: (pct) => setUploadPct(pct),
@@ -805,6 +875,63 @@ export function InventoryPage() {
         />
       </div>
 
+      {/* Configurable Expiry Alerts Summary & Threshold Bar */}
+      {(expirySummary.totalAlertCount > 0 || expiringOnly) && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              {t('expiry.alertsTitle', { defaultValue: 'Expiry alerts' })}
+            </span>
+            <span className="text-red-700 dark:text-red-400 font-semibold">
+              {t('expiry.statusExpired', { defaultValue: 'Expired' })}: {expirySummary.expired.length}
+            </span>
+            <span className="text-amber-700 dark:text-amber-400 font-medium">
+              ≤{expiryConfig.criticalDays}d: {expirySummary.critical.length}
+            </span>
+            <span className="text-amber-700 dark:text-amber-300">
+              ≤{expiryConfig.warningDays}d: {expirySummary.warning.length}
+            </span>
+            <span className="text-slate-600 dark:text-slate-300">
+              ≤{expiryConfig.upcomingDays}d: {expirySummary.upcoming.length}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <span>{t('expiry.blockExpiredSale', { defaultValue: 'Block expired sales' })}</span>
+              <input
+                type="checkbox"
+                checked={expiryConfig.blockExpiredSale}
+                onChange={(e) => updateExpiryConfig({ blockExpiredSale: e.target.checked })}
+                className="w-4 h-4 accent-[#079B87]"
+              />
+            </label>
+            <select
+              value={expiryConfig.upcomingDays}
+              onChange={(e) => updateExpiryConfig({ upcomingDays: Number(e.target.value) || 90 })}
+              className="min-h-[34px] px-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 text-xs"
+            >
+              <option value={7}>7d</option>
+              <option value={30}>30d</option>
+              <option value={90}>90d</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setExpiringOnly((v) => !v)}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border ${
+                expiringOnly
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+              }`}
+            >
+              {expiringOnly
+                ? t('expiry.showingExpiring', { defaultValue: 'Showing alerts' })
+                : t('expiry.filterAlerts', { defaultValue: 'Filter alerts' })}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Inventory Valuation & Health Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <ModuleBarDistributionChart
@@ -966,22 +1093,56 @@ export function InventoryPage() {
                             {t('inventory.healthy')}
                           </StatusBadge>
                         )}
-                        {expiryState === 'expired' && (
-                          <StatusBadge tone="danger">
-                            <Clock className="w-3 h-3" />
-                            {t('smartAlerts.expiry.expiredBadge')} ({fmtDate(p.expiryDate!)})
-                          </StatusBadge>
-                        )}
-                        {expiryState === 'expiring_soon' && (
-                          <StatusBadge tone="warning">
-                            <Clock className="w-3 h-3" />
-                            {t('smartAlerts.expiry.expiringSoonBadge')} ({fmtDate(p.expiryDate!)})
-                          </StatusBadge>
-                        )}
-                        {expiryState === 'ok' && p.expiryDate && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-slate-500">
-                            <Calendar className="w-3 h-3" />
-                            {fmtDate(p.expiryDate)}
+                        {(() => {
+                          const ev = evaluateProductExpiry(p, todayBizDate, expiryConfig);
+                          if (ev.status === 'expired') {
+                            return (
+                              <>
+                                <StatusBadge tone="danger">
+                                  <Clock className="w-3 h-3" />
+                                  {t('smartAlerts.expiry.expiredBadge')} ({fmtDate(ev.referenceDate || p.expiryDate!)})
+                                </StatusBadge>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void setProductExpiryReviewed(
+                                      p,
+                                      !p.expiryReviewed,
+                                      user.uid,
+                                    ).catch((err) => setPageError(getFriendlyErrorMessage(err)));
+                                  }}
+                                  className="text-[11px] font-semibold underline text-slate-700 dark:text-slate-300 hover:text-[#079B87]"
+                                >
+                                  {p.expiryReviewed
+                                    ? t('expiry.reviewedLabel', { defaultValue: 'Reviewed' })
+                                    : t('expiry.markReviewed', { defaultValue: 'Mark reviewed' })}
+                                </button>
+                              </>
+                            );
+                          }
+                          if (ev.status === 'critical' || ev.status === 'warning' || ev.status === 'upcoming') {
+                            return (
+                              <StatusBadge tone="warning">
+                                <Clock className="w-3 h-3" />
+                                {t('smartAlerts.expiry.expiringSoonBadge')} ({ev.daysRemaining}d · {fmtDate(ev.referenceDate!)})
+                              </StatusBadge>
+                            );
+                          }
+                          if (ev.status === 'ok' && ev.referenceDate) {
+                            return (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-slate-500">
+                                <Calendar className="w-3 h-3" />
+                                {fmtDate(ev.referenceDate)}
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
+                        {(p.batchNumber || p.barcode) && (
+                          <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                            {p.batchNumber ? `LOT: ${p.batchNumber}` : ''}
+                            {p.batchNumber && p.barcode ? ' · ' : ''}
+                            {p.barcode ? `EAN: ${p.barcode}` : ''}
                           </span>
                         )}
                         {p.dateAdded && (
@@ -1587,19 +1748,75 @@ export function InventoryPage() {
                   </div>
                 </div>
 
-                {/* Tarehe ya Kuisha Muda (Optional Expiry Date) */}
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    {t('smartAlerts.expiry.fieldLabel')}
-                  </label>
-                  <input
-                    type="date"
-                    value={formState.expiryDate}
-                    onChange={(e) =>
-                      setFormState((prev) => ({ ...prev, expiryDate: e.target.value }))
-                    }
-                    className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  />
+                {/* Packaging Dates, Batch/Lot & Barcode */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {t('smartAlerts.expiry.fieldLabel')}
+                    </label>
+                    <input
+                      type="date"
+                      value={formState.expiryDate}
+                      onChange={(e) =>
+                        setFormState((prev) => ({ ...prev, expiryDate: e.target.value }))
+                      }
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {t('expiry.bestBeforeDate', { defaultValue: 'Best-Before (BB)' })}
+                    </label>
+                    <input
+                      type="date"
+                      value={formState.bestBeforeDate}
+                      onChange={(e) =>
+                        setFormState((prev) => ({ ...prev, bestBeforeDate: e.target.value }))
+                      }
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {t('expiry.mfgDate', { defaultValue: 'MFG Date' })}
+                    </label>
+                    <input
+                      type="date"
+                      value={formState.manufacturingDate}
+                      onChange={(e) =>
+                        setFormState((prev) => ({ ...prev, manufacturingDate: e.target.value }))
+                      }
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {t('expiry.batchNumber', { defaultValue: 'Batch / Lot' })}
+                    </label>
+                    <input
+                      type="text"
+                      value={formState.batchNumber}
+                      onChange={(e) =>
+                        setFormState((prev) => ({ ...prev, batchNumber: e.target.value }))
+                      }
+                      placeholder="LOT / B.NO"
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      {t('expiry.barcode', { defaultValue: 'Barcode' })}
+                    </label>
+                    <input
+                      type="text"
+                      value={formState.barcode}
+                      onChange={(e) =>
+                        setFormState((prev) => ({ ...prev, barcode: e.target.value }))
+                      }
+                      placeholder="EAN / UPC"
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
                 </div>
               </div>
 

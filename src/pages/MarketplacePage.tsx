@@ -65,6 +65,10 @@ import {
   type MarketplaceSortOption,
 } from '../../shared/marketplaceEngine';
 import {
+  AGRI_SELLER_ROLE_TYPES,
+  EAST_AFRICA_MARKETS,
+} from '../../shared/agriLivestockEngine';
+import {
   buildNexoraConnectUrl,
   getCountryFlagEmoji,
 } from '../../shared/messagingEngine';
@@ -141,6 +145,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [countryFilter, setCountryFilter] = useState('all');
   const [cityFilter, setCityFilter] = useState('');
+  const [regionFilter, setRegionFilter] = useState('');
+  const [sellerRoleFilter, setSellerRoleFilter] = useState('all');
+  const [negotiableFilter, setNegotiableFilter] = useState<'all' | 'yes' | 'no'>('all');
   const [currencyFilter, setCurrencyFilter] = useState('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order'>('all');
   const [minPriceFilter, setMinPriceFilter] = useState('');
@@ -389,7 +396,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   });
 
   const availableCountries = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(EAST_AFRICA_MARKETS.map((m) => m.name));
     for (const l of marketplaceListings) {
       if (l.originCountry?.trim()) set.add(l.originCountry.trim());
     }
@@ -412,6 +419,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
       category: categoryFilter,
       country: countryFilter,
       city: cityFilter,
+      region: regionFilter,
+      sellerRoleType: sellerRoleFilter,
+      negotiable: negotiableFilter,
       currency: currencyFilter,
       listingType: sectorFilter,
       availability: availabilityFilter,
@@ -426,6 +436,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     categoryFilter,
     countryFilter,
     cityFilter,
+    regionFilter,
+    sellerRoleFilter,
+    negotiableFilter,
     currencyFilter,
     sectorFilter,
     availabilityFilter,
@@ -452,7 +465,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
 
   useEffect(() => {
     setListingsVisibleCount(LISTINGS_BATCH_SIZE);
-  }, [search, categoryFilter, countryFilter, cityFilter, currencyFilter, sectorFilter, availabilityFilter, minPriceFilter, maxPriceFilter, sortOption]);
+  }, [search, categoryFilter, countryFilter, cityFilter, regionFilter, sellerRoleFilter, negotiableFilter, currencyFilter, sectorFilter, availabilityFilter, minPriceFilter, maxPriceFilter, sortOption]);
 
   const activeListings = useMemo(
     () => marketplaceListings.filter((l) => l.status === 'active' && l.moderationStatus !== 'removed'),
@@ -1150,6 +1163,44 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               <option value="rating_desc">Top Rated</option>
               <option value="qty_desc">Highest Stock</option>
             </select>
+            <select
+              aria-label={t('agriConnect.sellerRoleLabel', { defaultValue: 'Seller Profile Type' })}
+              value={sellerRoleFilter}
+              onChange={(e) => setSellerRoleFilter(e.target.value)}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="all">{t('agriConnect.allRoles', { defaultValue: 'All seller types' })}</option>
+              {AGRI_SELLER_ROLE_TYPES.map((role) => (
+                <option key={role} value={role}>
+                  {t(`agriConnect.roles.${role}`, { defaultValue: role.replace(/_/g, ' ') })}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              aria-label={t('agriConnect.region', { defaultValue: 'Region' })}
+              value={regionFilter}
+              onChange={(e) => setRegionFilter(e.target.value)}
+              placeholder={t('agriConnect.regionFilterPlaceholder', { defaultValue: 'Region / District' })}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            />
+            <select
+              aria-label={t('agriConnect.negotiable', { defaultValue: 'Negotiable' })}
+              value={negotiableFilter}
+              onChange={(e) => setNegotiableFilter(e.target.value as 'all' | 'yes' | 'no')}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="all">{t('agriConnect.anyPriceTerm', { defaultValue: 'Any price term' })}</option>
+              <option value="yes">{t('agriConnect.negotiableOnly', { defaultValue: 'Negotiable only' })}</option>
+              <option value="no">{t('agriConnect.fixedOnly', { defaultValue: 'Fixed price' })}</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => navigate('/nearby')}
+              className="min-h-[42px] px-3 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-950/60"
+            >
+              {t('agriConnect.nearbyConsentLink', { defaultValue: 'Nearby (opt-in GPS)' })}
+            </button>
             <button
               type="button"
               onClick={handleToggleNearby}

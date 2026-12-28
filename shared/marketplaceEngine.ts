@@ -104,6 +104,12 @@ export interface ListingFilterable {
   sellerName: string;
   originCountry: string;
   city?: string;
+  region?: string;
+  district?: string;
+  sellerRoleType?: string;
+  negotiable?: boolean;
+  deliveryOptions?: string;
+  agriSubcategory?: string;
   currency?: string;
   status: 'active' | 'paused' | 'sold_out';
   availability?: 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order';
@@ -120,6 +126,11 @@ export interface MarketplaceFilterParams {
   category?: string;
   country?: string;
   city?: string;
+  region?: string;
+  district?: string;
+  sellerRoleType?: string;
+  negotiable?: 'all' | 'yes' | 'no';
+  agriSubcategory?: string;
   currency?: string;
   listingType?: 'all' | 'agricultural' | 'wholesale' | 'industrial';
   availability?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order';
@@ -184,6 +195,29 @@ export function filterAndSortListings<T extends ListingFilterable>(
       return false;
     }
 
+    if (params.region && params.region.trim()) {
+      const reg = params.region.trim().toLowerCase();
+      if (!((item.region || item.city || '').toLowerCase().includes(reg))) return false;
+    }
+
+    if (params.district && params.district.trim()) {
+      const dist = params.district.trim().toLowerCase();
+      if (!((item.district || '').toLowerCase().includes(dist))) return false;
+    }
+
+    if (params.sellerRoleType && params.sellerRoleType !== 'all') {
+      if ((item.sellerRoleType || '') !== params.sellerRoleType) return false;
+    }
+
+    if (params.negotiable === 'yes' && !item.negotiable) return false;
+    if (params.negotiable === 'no' && item.negotiable) return false;
+
+    if (params.agriSubcategory && params.agriSubcategory !== 'all') {
+      if ((item.agriSubcategory || '').toLowerCase() !== params.agriSubcategory.toLowerCase()) {
+        return false;
+      }
+    }
+
     if (currency && currency !== 'ALL' && (item.currency || '').trim().toUpperCase() !== currency) {
       return false;
     }
@@ -203,6 +237,10 @@ export function filterAndSortListings<T extends ListingFilterable>(
         item.category,
         item.originCountry,
         item.city || '',
+        item.region || '',
+        item.district || '',
+        item.sellerRoleType || '',
+        item.agriSubcategory || '',
         item.listingType,
       ].join(' ').toLowerCase();
       if (!haystack.includes(q)) return false;
