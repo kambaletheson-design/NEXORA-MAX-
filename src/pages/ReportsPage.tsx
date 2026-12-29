@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { WeeklyHistorySection } from '../components/reports/WeeklyHistorySection';
+import { ProfitLossAnalyticsModule } from '../components/reports/ProfitLossAnalyticsModule';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import {
@@ -344,121 +345,52 @@ export function ReportsPage() {
         />
       </div>
 
-      {/* P&L and Cash Flow */}
-      <div id="section-pnl" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-20">
+      {/* Complete Profit & Loss Analytics Module (includes id="section-pnl") */}
+      <ProfitLossAnalyticsModule mode="full" defaultGranularity="monthly" />
+
+      {/* Cash Flow & Expenses Distribution */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden nx-card-hover hover:border-indigo-300 dark:hover:border-indigo-700">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-indigo-50/40 dark:bg-indigo-950/20">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/20">
             <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
-              {t('reports.pnlTitle')}
+              {t('reports.cashFlowTitle')}
             </h2>
-            <StatusBadge tone="indigo">{t(`dashboard.ranges.${range}`)}</StatusBadge>
           </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
             <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-              <span className="text-slate-600 dark:text-slate-300">{t('reports.grossSales')}</span>
-              <span className="font-mono-tabular font-medium break-words text-end">
-                {fmtMoney(analytics.salesRevenue)}
-              </span>
-            </div>
-            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-              <span className="text-slate-600 dark:text-slate-300">{t('reports.otherIncome')}</span>
+              <span className="text-slate-600 dark:text-slate-300">{t('reports.cashInflows')}</span>
               <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400 break-words text-end">
-                {fmtMoney(analytics.otherIncomeTotal)}
+                {fmtMoney(analytics.cashCollected)}
               </span>
             </div>
             <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-              <span className="text-slate-600 dark:text-slate-300">{t('reports.cogs')}</span>
-              <span className="font-mono-tabular text-slate-600 dark:text-slate-300 break-words text-end">
-                ({fmtMoney(analytics.cogs)})
+              <span className="text-slate-600 dark:text-slate-300">{t('reports.cashOutflows')}</span>
+              <span className="font-mono-tabular font-medium text-amber-700 dark:text-amber-400 break-words text-end">
+                ({fmtMoney(analytics.expensesTotal)})
               </span>
             </div>
-            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 bg-slate-50/70 dark:bg-slate-800/40 font-medium">
-              <span>{t('reports.grossProfit')}</span>
-              <span className="font-mono-tabular break-words text-end">{fmtMoney(analytics.grossProfit)}</span>
-            </div>
-            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-              <span className="text-slate-600 dark:text-slate-300">{t('reports.operatingExpenses')}</span>
-              <span className="font-mono-tabular text-amber-700 dark:text-amber-400 break-words text-end">
-                ({fmtMoney(analytics.operatingExpensesTotal)})
-              </span>
-            </div>
-            {analytics.inventoryPurchaseExpensesTotal > 0 && (
-              <div className="px-5 py-3 bg-amber-50/40 dark:bg-amber-950/15 space-y-1">
-                <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-xs">
-                  <span className="text-slate-600 dark:text-slate-300">
-                    {t('expenses.reports.inventoryPurchasesLabel')}
-                  </span>
-                  <span className="font-mono-tabular text-slate-600 dark:text-slate-300 break-words text-end">
-                    {fmtMoney(analytics.inventoryPurchaseExpensesTotal)}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                  {t('expenses.reports.noDoubleCountNote')}
-                </p>
-              </div>
-            )}
             <div className="px-5 py-4 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-bold text-base">
-              <span>{t('reports.netProfit')}</span>
+              <span>{t('reports.netCashFlow')}</span>
               <span
                 className={`font-mono-tabular break-words text-end ${
-                  analytics.netProfit >= 0
+                  netCashFlow >= 0
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-red-600 dark:text-red-400'
                 }`}
               >
-                {fmtMoney(analytics.netProfit)}
+                {fmtMoney(netCashFlow)}
               </span>
             </div>
-            <div className="px-5 py-3 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-xs text-slate-500">
-              <span>{t('reports.profitMargin')}</span>
-              <span className="font-mono-tabular">{analytics.profitMarginPct}%</span>
-            </div>
           </div>
         </div>
 
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden nx-card-hover hover:border-indigo-300 dark:hover:border-indigo-700">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/20">
-              <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
-                {t('reports.cashFlowTitle')}
-              </h2>
-            </div>
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-                <span className="text-slate-600 dark:text-slate-300">{t('reports.cashInflows')}</span>
-                <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400 break-words text-end">
-                  {fmtMoney(analytics.cashCollected)}
-                </span>
-              </div>
-              <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
-                <span className="text-slate-600 dark:text-slate-300">{t('reports.cashOutflows')}</span>
-                <span className="font-mono-tabular font-medium text-amber-700 dark:text-amber-400 break-words text-end">
-                  ({fmtMoney(analytics.expensesTotal)})
-                </span>
-              </div>
-              <div className="px-5 py-4 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-bold text-base">
-                <span>{t('reports.netCashFlow')}</span>
-                <span
-                  className={`font-mono-tabular break-words text-end ${
-                    netCashFlow >= 0
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-red-600 dark:text-red-400'
-                  }`}
-                >
-                  {fmtMoney(netCashFlow)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <ModuleBarDistributionChart
-            module="reports"
-            title={t('expenses.title')}
-            subtitle={t(`dashboard.ranges.${range}`)}
-            items={expenseChartItems}
-            emptyText={t('common.noData')}
-          />
-        </div>
+        <ModuleBarDistributionChart
+          module="reports"
+          title={t('expenses.title')}
+          subtitle={t(`dashboard.ranges.${range}`)}
+          items={expenseChartItems}
+          emptyText={t('common.noData')}
+        />
       </div>
 
       {/* Most Frequently Sold Products */}

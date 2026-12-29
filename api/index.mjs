@@ -6721,6 +6721,1064 @@ function computeBusinessBrainSnapshot(params) {
   };
 }
 
+// shared/currencyEngine.ts
+var CORE_ISO_CURRENCIES = [
+  // African Currencies (12 required)
+  { code: "TZS", name: "Tanzanian Shilling", nativeName: "Shilingi ya Tanzania", symbol: "TSh", region: "africa", decimals: 0, countryHint: "Tanzania", aliases: ["shilingi", "tz", "tanzania"] },
+  { code: "KES", name: "Kenyan Shilling", nativeName: "Shilingi ya Kenya", symbol: "KSh", region: "africa", decimals: 0, countryHint: "Kenya", aliases: ["kenya", "ke", "ksh"] },
+  { code: "UGX", name: "Ugandan Shilling", nativeName: "Shilingi ya Uganda", symbol: "USh", region: "africa", decimals: 0, countryHint: "Uganda", aliases: ["uganda", "ug", "ush"] },
+  { code: "RWF", name: "Rwandan Franc", nativeName: "Ifaranga ry\u2019u Rwanda", symbol: "FRw", region: "africa", decimals: 0, countryHint: "Rwanda", aliases: ["rwanda", "rw", "franc"] },
+  { code: "BIF", name: "Burundian Franc", nativeName: "Ifaranga ry\u2019u Burundi", symbol: "FBu", region: "africa", decimals: 0, countryHint: "Burundi", aliases: ["burundi", "bi", "franc"] },
+  { code: "CDF", name: "Congolese Franc", nativeName: "Franc congolais", symbol: "FC", region: "africa", decimals: 2, countryHint: "DR Congo", aliases: ["congo", "drc", "cd", "kinshasa", "franc"] },
+  { code: "SSP", name: "South Sudanese Pound", nativeName: "South Sudanese Pound", symbol: "SSP", region: "africa", decimals: 2, countryHint: "South Sudan", aliases: ["south sudan", "juba", "ss"] },
+  { code: "SOS", name: "Somali Shilling", nativeName: "Shilin Soomaali", symbol: "Sh.So.", region: "africa", decimals: 0, countryHint: "Somalia", aliases: ["somalia", "mogadishu", "so"] },
+  { code: "ZAR", name: "South African Rand", nativeName: "South African Rand", symbol: "R", region: "africa", decimals: 2, countryHint: "South Africa", aliases: ["rand", "south africa", "za"] },
+  { code: "NGN", name: "Nigerian Naira", nativeName: "Nigerian Naira", symbol: "\u20A6", region: "africa", decimals: 2, countryHint: "Nigeria", aliases: ["naira", "nigeria", "ng"] },
+  { code: "GHS", name: "Ghanaian Cedi", nativeName: "Ghanaian Cedi", symbol: "\u20B5", region: "africa", decimals: 2, countryHint: "Ghana", aliases: ["cedi", "ghana", "gh"] },
+  { code: "EGP", name: "Egyptian Pound", nativeName: "Egyptian Pound", symbol: "E\xA3", region: "africa", decimals: 2, countryHint: "Egypt", aliases: ["egypt", "eg", "pound"] },
+  // International Currencies (11 required + preserved BRL/MXN)
+  { code: "USD", name: "US Dollar", nativeName: "US Dollar", symbol: "$", region: "international", decimals: 2, countryHint: "United States", aliases: ["dollar", "dola", "us", "usa"] },
+  { code: "EUR", name: "Euro", nativeName: "Euro", symbol: "\u20AC", region: "international", decimals: 2, countryHint: "Eurozone", aliases: ["euro", "eu", "europe", "yuro"] },
+  { code: "GBP", name: "British Pound", nativeName: "Pound Sterling", symbol: "\xA3", region: "international", decimals: 2, countryHint: "United Kingdom", aliases: ["pound", "sterling", "uk", "gb", "pauni"] },
+  { code: "CAD", name: "Canadian Dollar", nativeName: "Canadian Dollar", symbol: "CA$", region: "international", decimals: 2, countryHint: "Canada", aliases: ["canada", "ca", "dollar"] },
+  { code: "AUD", name: "Australian Dollar", nativeName: "Australian Dollar", symbol: "A$", region: "international", decimals: 2, countryHint: "Australia", aliases: ["australia", "au", "dollar"] },
+  { code: "CHF", name: "Swiss Franc", nativeName: "Schweizer Franken", symbol: "CHF", region: "international", decimals: 2, countryHint: "Switzerland", aliases: ["swiss", "switzerland", "ch", "franc"] },
+  { code: "JPY", name: "Japanese Yen", nativeName: "\u65E5\u672C\u5186", symbol: "\xA5", region: "international", decimals: 0, countryHint: "Japan", aliases: ["yen", "japan", "jp"] },
+  { code: "CNY", name: "Chinese Yuan", nativeName: "\u4EBA\u6C11\u5E01", symbol: "CN\xA5", region: "international", decimals: 2, countryHint: "China", aliases: ["yuan", "renminbi", "rmb", "china", "cn"] },
+  { code: "AED", name: "UAE Dirham", nativeName: "\u062F\u0631\u0647\u0645 \u0625\u0645\u0627\u0631\u0627\u062A\u064A", symbol: "AED", region: "international", decimals: 2, countryHint: "United Arab Emirates", aliases: ["dirham", "uae", "dubai", "ae"] },
+  { code: "SAR", name: "Saudi Riyal", nativeName: "\u0631\u064A\u0627\u0644 \u0633\u0639\u0648\u062F\u064A", symbol: "SAR", region: "international", decimals: 2, countryHint: "Saudi Arabia", aliases: ["riyal", "saudi", "sa"] },
+  { code: "INR", name: "Indian Rupee", nativeName: "\u092D\u093E\u0930\u0924\u0940\u092F \u0930\u0941\u092A\u092F\u093E", symbol: "\u20B9", region: "international", decimals: 2, countryHint: "India", aliases: ["rupee", "india", "in"] },
+  { code: "BRL", name: "Brazilian Real", nativeName: "Real Brasileiro", symbol: "R$", region: "international", decimals: 2, countryHint: "Brazil", aliases: ["real", "brazil", "br"] },
+  { code: "MXN", name: "Mexican Peso", nativeName: "Peso Mexicano", symbol: "MX$", region: "international", decimals: 2, countryHint: "Mexico", aliases: ["peso", "mexico", "mx"] }
+];
+var CORE_CURRENCY_CODES = CORE_ISO_CURRENCIES.map((c) => c.code);
+var CURRENCY_MAP = new Map(
+  CORE_ISO_CURRENCIES.map((c) => [c.code, c])
+);
+var ZERO_DECIMAL_CURRENCY_SET = new Set(
+  CORE_ISO_CURRENCIES.filter((c) => c.decimals === 0).map((c) => c.code)
+);
+function normalizeCurrencyCode(raw) {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(clean)) return null;
+  return clean;
+}
+function getCurrencyDefinition(code) {
+  const norm = normalizeCurrencyCode(code);
+  return norm ? CURRENCY_MAP.get(norm) : void 0;
+}
+function getCurrencyDecimals(code) {
+  const def = getCurrencyDefinition(code);
+  if (def) return def.decimals;
+  return 2;
+}
+function roundForCurrency(amount, currencyCode) {
+  if (!Number.isFinite(amount)) return 0;
+  const decimals = getCurrencyDecimals(currencyCode);
+  const factor = Math.pow(10, decimals);
+  return Math.round((amount + Number.EPSILON * (amount >= 0 ? 1 : -1)) * factor) / factor;
+}
+var FX_STALE_THRESHOLD_MS = 12 * 60 * 60 * 1e3;
+function isFxSnapshotStale(fetchedAtMs, nowMs = Date.now(), thresholdMs = FX_STALE_THRESHOLD_MS) {
+  if (typeof fetchedAtMs !== "number" || !Number.isFinite(fetchedAtMs) || fetchedAtMs <= 0) {
+    return true;
+  }
+  return nowMs - fetchedAtMs > thresholdMs;
+}
+function getCrossRate(fromCurrency, toCurrency, snapshot) {
+  const from = normalizeCurrencyCode(fromCurrency);
+  const to = normalizeCurrencyCode(toCurrency);
+  if (!from || !to) {
+    return { ok: false, reason: "same_currency_invalid" };
+  }
+  if (from === to) {
+    return {
+      ok: true,
+      rate: 1,
+      rateUpdatedAtIso: snapshot?.updatedAtIso || "",
+      stale: false
+    };
+  }
+  if (!snapshot || !snapshot.rates || snapshot.source === "unavailable") {
+    return { ok: false, reason: "missing_snapshot" };
+  }
+  const base = normalizeCurrencyCode(snapshot.baseCurrency) || "USD";
+  const rFrom = from === base ? 1 : snapshot.rates[from];
+  const rTo = to === base ? 1 : snapshot.rates[to];
+  if (typeof rFrom !== "number" || !Number.isFinite(rFrom) || rFrom <= 0 || typeof rTo !== "number" || !Number.isFinite(rTo) || rTo <= 0) {
+    return { ok: false, reason: "missing_rate" };
+  }
+  return {
+    ok: true,
+    rate: rTo / rFrom,
+    rateUpdatedAtIso: snapshot.updatedAtIso,
+    stale: snapshot.stale || isFxSnapshotStale(snapshot.fetchedAtMs)
+  };
+}
+function convertAmountSafe(record, targetCurrency, snapshot) {
+  const from = normalizeCurrencyCode(record.currency);
+  const to = normalizeCurrencyCode(targetCurrency);
+  if (!from || !to) {
+    return {
+      ok: false,
+      originalAmount: Number.isFinite(record.amount) ? record.amount : 0,
+      originalCurrency: String(record.currency || ""),
+      displayCurrency: String(targetCurrency || ""),
+      reason: "same_currency_invalid"
+    };
+  }
+  if (!Number.isFinite(record.amount)) {
+    return {
+      ok: false,
+      originalAmount: 0,
+      originalCurrency: from,
+      displayCurrency: to,
+      reason: "invalid_amount"
+    };
+  }
+  if (record.alreadyConverted) {
+    if (from === to) {
+      return {
+        ok: true,
+        originalAmount: typeof record.originalAmount === "number" ? record.originalAmount : record.amount,
+        originalCurrency: record.originalCurrency || from,
+        convertedAmount: roundForCurrency(record.amount, to),
+        displayCurrency: to,
+        rateUsed: 1,
+        rateUpdatedAtIso: snapshot?.updatedAtIso || "",
+        stale: false,
+        wasConverted: false
+      };
+    }
+    return {
+      ok: false,
+      originalAmount: typeof record.originalAmount === "number" ? record.originalAmount : record.amount,
+      originalCurrency: record.originalCurrency || from,
+      displayCurrency: to,
+      reason: "double_conversion_blocked"
+    };
+  }
+  if (from === to) {
+    return {
+      ok: true,
+      originalAmount: record.amount,
+      originalCurrency: from,
+      convertedAmount: roundForCurrency(record.amount, to),
+      displayCurrency: to,
+      rateUsed: 1,
+      rateUpdatedAtIso: snapshot?.updatedAtIso || "",
+      stale: false,
+      wasConverted: false
+    };
+  }
+  const cross = getCrossRate(from, to, snapshot);
+  if (cross.ok === false) {
+    return {
+      ok: false,
+      originalAmount: record.amount,
+      originalCurrency: from,
+      displayCurrency: to,
+      reason: cross.reason
+    };
+  }
+  return {
+    ok: true,
+    originalAmount: record.amount,
+    originalCurrency: from,
+    convertedAmount: roundForCurrency(record.amount * cross.rate, to),
+    displayCurrency: to,
+    rateUsed: cross.rate,
+    rateUpdatedAtIso: cross.rateUpdatedAtIso,
+    stale: cross.stale,
+    wasConverted: true
+  };
+}
+
+// shared/profitLossEngine.ts
+var OTHER_APPLICABLE_COST_CATEGORIES = /* @__PURE__ */ new Set([
+  "taxes",
+  "taxes_fees",
+  "tax_payment",
+  "licenses",
+  "equipment"
+]);
+function isIsoDate(val) {
+  return typeof val === "string" && /^\d{4}-\d{2}-\d{2}/.test(val.trim());
+}
+function resolvePnlDateInTimezone(date, timezone = "UTC") {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+  }
+  return date.toISOString().slice(0, 10);
+}
+function addDays(iso, delta) {
+  const dt = /* @__PURE__ */ new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
+  dt.setUTCDate(dt.getUTCDate() + delta);
+  return dt.toISOString().slice(0, 10);
+}
+function getMonday(iso) {
+  const dt = /* @__PURE__ */ new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
+  const dow = dt.getUTCDay();
+  const diff = dow === 0 ? -6 : 1 - dow;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  return dt.toISOString().slice(0, 10);
+}
+function getMonthRange(year, month1Based) {
+  const d = new Date(Date.UTC(year, month1Based - 1, 1));
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const mm = String(m).padStart(2, "0");
+  return {
+    key: `${y}-${mm}`,
+    start: `${y}-${mm}-01`,
+    end: `${y}-${mm}-${String(lastDay).padStart(2, "0")}`
+  };
+}
+function getPnlPeriodBounds(granularity, referenceDate) {
+  const ref = isIsoDate(referenceDate) ? referenceDate.slice(0, 10) : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const year = Number(ref.slice(0, 4));
+  const month = Number(ref.slice(5, 7));
+  if (granularity === "daily") {
+    const prev = addDays(ref, -1);
+    const series2 = [];
+    for (let i = 13; i >= 0; i -= 1) {
+      const d = addDays(ref, -i);
+      series2.push({ key: d, label: d.slice(5), start: d, end: d });
+    }
+    return {
+      current: { key: ref, label: ref, start: ref, end: ref },
+      previous: { key: prev, label: prev, start: prev, end: prev },
+      series: series2
+    };
+  }
+  if (granularity === "weekly") {
+    const curStart2 = getMonday(ref);
+    const curEnd2 = addDays(curStart2, 6);
+    const prevStart2 = addDays(curStart2, -7);
+    const prevEnd2 = addDays(prevStart2, 6);
+    const series2 = [];
+    for (let i = 7; i >= 0; i -= 1) {
+      const ws = addDays(curStart2, -i * 7);
+      const we = addDays(ws, 6);
+      series2.push({
+        key: ws,
+        label: ws.slice(5),
+        start: ws,
+        end: we
+      });
+    }
+    return {
+      current: { key: curStart2, label: `${curStart2} \u2013 ${curEnd2}`, start: curStart2, end: curEnd2 },
+      previous: { key: prevStart2, label: `${prevStart2} \u2013 ${prevEnd2}`, start: prevStart2, end: prevEnd2 },
+      series: series2
+    };
+  }
+  if (granularity === "monthly") {
+    const cur = getMonthRange(year, month);
+    const prev = getMonthRange(year, month - 1);
+    const series2 = [];
+    for (let i = 11; i >= 0; i -= 1) {
+      const mRange = getMonthRange(year, month - i);
+      series2.push({
+        key: mRange.key,
+        label: mRange.key,
+        start: mRange.start,
+        end: mRange.end
+      });
+    }
+    return {
+      current: { key: cur.key, label: cur.key, start: cur.start, end: cur.end },
+      previous: { key: prev.key, label: prev.key, start: prev.start, end: prev.end },
+      series: series2
+    };
+  }
+  const curStart = `${year}-01-01`;
+  const curEnd = `${year}-12-31`;
+  const prevStart = `${year - 1}-01-01`;
+  const prevEnd = `${year - 1}-12-31`;
+  const series = [];
+  for (let i = 4; i >= 0; i -= 1) {
+    const y = year - i;
+    series.push({
+      key: String(y),
+      label: String(y),
+      start: `${y}-01-01`,
+      end: `${y}-12-31`
+    });
+  }
+  return {
+    current: { key: String(year), label: String(year), start: curStart, end: curEnd },
+    previous: { key: String(year - 1), label: String(year - 1), start: prevStart, end: prevEnd },
+    series
+  };
+}
+function recordDateOf(raw, createdAt, tz) {
+  if (isIsoDate(raw)) return raw.trim().slice(0, 10);
+  if (typeof createdAt === "string" && createdAt.trim()) {
+    const parsed = new Date(createdAt);
+    if (!Number.isNaN(parsed.getTime())) return resolvePnlDateInTimezone(parsed, tz);
+    if (isIsoDate(createdAt)) return createdAt.trim().slice(0, 10);
+  }
+  return "";
+}
+function matchesScope(rec, businessId, companyId, branchId) {
+  if (rec.businessId && rec.businessId !== businessId) return false;
+  if (companyId && rec.companyId && rec.companyId !== companyId) return false;
+  if (branchId) {
+    return (rec.branchId || "").trim() === branchId;
+  }
+  return true;
+}
+function safeDelta(current, previous, currency) {
+  if (current === null || previous === null) {
+    return { current, previous, delta: null, changePct: null };
+  }
+  const delta = roundForCurrency(current - previous, currency);
+  let changePct = null;
+  if (Math.abs(previous) > 1e-4) {
+    changePct = Math.round((current - previous) / Math.abs(previous) * 1e3) / 10;
+  } else if (Math.abs(current) < 1e-4) {
+    changePct = 0;
+  }
+  return { current, previous, delta, changePct };
+}
+function evalSaleCostDetailed(sale, productById, allowCatalogFallback = true) {
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  if (items.length === 0) {
+    const explicit = Number(sale.totalCost);
+    if (Number.isFinite(explicit) && explicit > 0) {
+      return { mode: "actual", costTotal: explicit, lineCosts: [] };
+    }
+    return { mode: "missing", costTotal: 0, lineCosts: [] };
+  }
+  let hasEstimate = false;
+  let hasMissing = false;
+  let sumCost = 0;
+  const lineCosts = [];
+  for (const item of items) {
+    const qty = Math.max(0, Number(item.quantity || 0));
+    const lineRev = Math.max(0, Number(item.lineTotal || qty * Number(item.unitPrice || 0)));
+    const directCost = Number(item.costPrice);
+    const prodCost = allowCatalogFallback ? Number(productById.get(item.productId || "")?.costPrice) : NaN;
+    if (Number.isFinite(directCost) && directCost > 0) {
+      const c = qty * directCost;
+      sumCost += c;
+      lineCosts.push({
+        productId: item.productId || item.sku || item.productName,
+        name: item.productName || "Item",
+        sku: item.sku || "\u2014",
+        qty,
+        revenue: lineRev,
+        cost: c,
+        mode: "actual"
+      });
+    } else if (Number.isFinite(prodCost) && prodCost > 0) {
+      const c = qty * prodCost;
+      sumCost += c;
+      hasEstimate = true;
+      lineCosts.push({
+        productId: item.productId || item.sku || item.productName,
+        name: item.productName || "Item",
+        sku: item.sku || "\u2014",
+        qty,
+        revenue: lineRev,
+        cost: c,
+        mode: "estimated"
+      });
+    } else if (qty > 0) {
+      hasMissing = true;
+      lineCosts.push({
+        productId: item.productId || item.sku || item.productName,
+        name: item.productName || "Item",
+        sku: item.sku || "\u2014",
+        qty,
+        revenue: lineRev,
+        cost: null,
+        mode: "missing"
+      });
+    }
+  }
+  if (!hasMissing && !hasEstimate && sumCost > 0) {
+    return { mode: "actual", costTotal: sumCost, lineCosts };
+  }
+  if (!hasMissing && hasEstimate && sumCost > 0) {
+    return { mode: "estimated", costTotal: sumCost, lineCosts };
+  }
+  const explicitSaleCost = Number(sale.totalCost);
+  if (Number.isFinite(explicitSaleCost) && explicitSaleCost > 0 && hasMissing) {
+    return { mode: "actual", costTotal: explicitSaleCost, lineCosts };
+  }
+  if (sumCost > 0) {
+    return { mode: "estimated", costTotal: sumCost, lineCosts };
+  }
+  return { mode: "missing", costTotal: 0, lineCosts };
+}
+function computeStatementForBucket(params) {
+  const { currency, granularity, label, startDate, endDate, productById, primaryCurrency } = params;
+  const r = (v) => roundForCurrency(v, currency);
+  const pSales = params.sales.filter((x) => x.date >= startDate && x.date <= endDate);
+  const pIncomes = params.incomes.filter((x) => x.date >= startDate && x.date <= endDate);
+  const pExpenses = params.expenses.filter((x) => x.date >= startDate && x.date <= endDate);
+  const pPurchases = params.purchases.filter((x) => x.date >= startDate && x.date <= endDate);
+  const pDebtPayments = params.debtPayments.filter(
+    (x) => x.raw.debtType === "customer" && x.date >= startDate && x.date <= endDate
+  );
+  const totalSales = r(pSales.reduce((acc, x) => acc + x.scaleAmount(Math.max(0, Number(x.raw.totalAmount || 0))), 0));
+  const otherIncome = r(pIncomes.reduce((acc, x) => acc + x.scaleAmount(Math.max(0, Number(x.raw.amount || 0))), 0));
+  const totalRevenue = r(totalSales + otherIncome);
+  let salesWithActualCostCount = 0;
+  let salesWithEstimatedCostCount = 0;
+  let salesMissingCostCount = 0;
+  let knownCogsSum = 0;
+  let cashFromImmediateSales = 0;
+  let downPaymentsOnCreditSales = 0;
+  let creditSalesIssued = 0;
+  let creditSalesCount = 0;
+  let uncollectedFromPeriodSales = 0;
+  const periodSaleIdsWithPayment = /* @__PURE__ */ new Set();
+  const productAgg = /* @__PURE__ */ new Map();
+  for (const sRec of pSales) {
+    const s = sRec.raw;
+    const totalAmt = sRec.scaleAmount(Math.max(0, Number(s.totalAmount || 0)));
+    const amtPaid = sRec.scaleAmount(Math.max(0, Number(s.amountPaid || 0)));
+    const balDue = sRec.scaleAmount(Math.max(0, Number(s.balanceDue || 0)));
+    const isCredit = s.paymentMethod === "credit" || balDue > 0;
+    if (isCredit) {
+      creditSalesCount += 1;
+      creditSalesIssued += totalAmt;
+      downPaymentsOnCreditSales += Math.min(amtPaid, totalAmt);
+      uncollectedFromPeriodSales += balDue;
+      if (amtPaid > 0) periodSaleIdsWithPayment.add(s.id);
+    } else {
+      cashFromImmediateSales += Math.min(amtPaid > 0 ? amtPaid : totalAmt, totalAmt);
+    }
+    const evalRes = evalSaleCostDetailed(s, productById, sRec.currency === primaryCurrency);
+    if (evalRes.mode === "actual") {
+      salesWithActualCostCount += 1;
+      knownCogsSum += sRec.scaleAmount(evalRes.costTotal);
+    } else if (evalRes.mode === "estimated") {
+      salesWithEstimatedCostCount += 1;
+      knownCogsSum += sRec.scaleAmount(evalRes.costTotal);
+    } else {
+      salesMissingCostCount += 1;
+    }
+    for (const lc of evalRes.lineCosts) {
+      const scaledRev = sRec.scaleAmount(lc.revenue);
+      const scaledCost = lc.cost !== null ? sRec.scaleAmount(lc.cost) : null;
+      const existing = productAgg.get(lc.productId) || {
+        productId: lc.productId,
+        name: lc.name,
+        sku: lc.sku,
+        unitsSold: 0,
+        revenue: 0,
+        knownCost: 0,
+        hasEstimate: false,
+        hasMissing: false,
+        currentStock: productById.get(lc.productId)?.quantity ?? null
+      };
+      existing.unitsSold += lc.qty;
+      existing.revenue += scaledRev;
+      if (scaledCost !== null) {
+        existing.knownCost += scaledCost;
+      }
+      if (lc.mode === "estimated") existing.hasEstimate = true;
+      if (lc.mode === "missing") existing.hasMissing = true;
+      productAgg.set(lc.productId, existing);
+    }
+  }
+  const standaloneDebtPaymentsCollected = r(
+    pDebtPayments.reduce((acc, dp) => {
+      if (dp.raw.saleId && periodSaleIdsWithPayment.has(dp.raw.saleId)) {
+        const linkedSale = pSales.find((s) => s.raw.id === dp.raw.saleId);
+        if (linkedSale && Math.abs(Number(linkedSale.raw.amountPaid || 0) - Number(dp.raw.amountPaid || 0)) < 0.01) {
+          return acc;
+        }
+      }
+      return acc + dp.scaleAmount(Math.max(0, Number(dp.raw.amountPaid || 0)));
+    }, 0)
+  );
+  cashFromImmediateSales = r(cashFromImmediateSales);
+  downPaymentsOnCreditSales = r(downPaymentsOnCreditSales);
+  creditSalesIssued = r(creditSalesIssued);
+  uncollectedFromPeriodSales = r(uncollectedFromPeriodSales);
+  const totalCashReceived = r(
+    cashFromImmediateSales + downPaymentsOnCreditSales + standaloneDebtPaymentsCollected + otherIncome
+  );
+  const collectionRatePct = totalSales > 0 ? Math.round((cashFromImmediateSales + downPaymentsOnCreditSales) / totalSales * 1e3) / 10 : null;
+  let coreOperatingExpenses = 0;
+  let otherApplicableCosts = 0;
+  let inventoryPurchaseExpenses = 0;
+  const catMap = /* @__PURE__ */ new Map();
+  for (const eRec of pExpenses) {
+    const e = eRec.raw;
+    const amt = eRec.scaleAmount(Math.max(0, Number(e.amount || 0)));
+    const cat = String(e.category || "other");
+    let group = "operating";
+    if (cat === "inventory_purchase") {
+      group = "inventory_memo";
+      inventoryPurchaseExpenses += amt;
+    } else if (OTHER_APPLICABLE_COST_CATEGORIES.has(cat)) {
+      group = "other_cost";
+      otherApplicableCosts += amt;
+    } else {
+      coreOperatingExpenses += amt;
+    }
+    const prev = catMap.get(cat) || { amount: 0, count: 0, group };
+    catMap.set(cat, { amount: prev.amount + amt, count: prev.count + 1, group });
+  }
+  coreOperatingExpenses = r(coreOperatingExpenses);
+  otherApplicableCosts = r(otherApplicableCosts);
+  inventoryPurchaseExpenses = r(inventoryPurchaseExpenses);
+  const totalOperatingExpenses = r(coreOperatingExpenses + otherApplicableCosts);
+  const expenseBase = Math.max(0, coreOperatingExpenses + otherApplicableCosts + inventoryPurchaseExpenses);
+  const expenseCategories = Array.from(catMap.entries()).map(([category, info]) => ({
+    category,
+    amount: r(info.amount),
+    count: info.count,
+    sharePct: expenseBase > 0 ? Math.round(info.amount / expenseBase * 1e3) / 10 : 0,
+    group: info.group
+  })).sort((a, b) => b.amount - a.amount);
+  const recordedPurchasesTotal = r(
+    pPurchases.reduce((acc, p) => acc + p.scaleAmount(Math.max(0, Number(p.raw.totalCost || 0))), 0)
+  );
+  const recordedPurchasesPaid = r(
+    pPurchases.filter((p) => p.raw.paymentStatus === "paid").reduce((acc, p) => acc + p.scaleAmount(Math.max(0, Number(p.raw.totalCost || 0))), 0)
+  );
+  const recordedPurchasesUnpaid = r(
+    pPurchases.filter((p) => p.raw.paymentStatus !== "paid").reduce((acc, p) => acc + p.scaleAmount(Math.max(0, Number(p.raw.totalCost || 0))), 0)
+  );
+  let costReliability = "no_sales";
+  let reliability = "no_activity";
+  let costCoveragePct = 0;
+  let cogs = 0;
+  let grossProfit = 0;
+  let grossMarginPct = null;
+  let netProfit = r(otherIncome - totalOperatingExpenses);
+  let netLoss = netProfit < 0 ? r(Math.abs(netProfit)) : 0;
+  let isLoss = netProfit < 0;
+  let netMarginPct = totalRevenue > 0 ? Math.round(netProfit / totalRevenue * 1e3) / 10 : null;
+  if (pSales.length === 0) {
+    costReliability = "no_sales";
+    reliability = pIncomes.length > 0 || pExpenses.length > 0 ? "actual" : "no_activity";
+  } else {
+    const covered = salesWithActualCostCount + salesWithEstimatedCostCount;
+    costCoveragePct = Math.round(covered / pSales.length * 1e3) / 10;
+    if (covered === 0) {
+      costReliability = "missing";
+      reliability = "incomplete";
+      cogs = null;
+      grossProfit = null;
+      grossMarginPct = null;
+      netProfit = null;
+      netLoss = null;
+      isLoss = false;
+      netMarginPct = null;
+    } else if (salesMissingCostCount === 0 && salesWithEstimatedCostCount === 0) {
+      costReliability = "reliable";
+      reliability = "actual";
+      cogs = r(knownCogsSum);
+      grossProfit = r(totalSales - cogs);
+      grossMarginPct = totalSales > 0 ? Math.round(grossProfit / totalSales * 1e3) / 10 : null;
+      netProfit = r(grossProfit + otherIncome - totalOperatingExpenses);
+      isLoss = netProfit < 0;
+      netLoss = isLoss ? r(Math.abs(netProfit)) : 0;
+      netMarginPct = totalRevenue > 0 ? Math.round(netProfit / totalRevenue * 1e3) / 10 : null;
+    } else {
+      costReliability = "partial";
+      reliability = salesMissingCostCount > 0 ? "incomplete" : "estimated";
+      cogs = r(knownCogsSum);
+      grossProfit = r(totalSales - cogs);
+      grossMarginPct = totalSales > 0 ? Math.round(grossProfit / totalSales * 1e3) / 10 : null;
+      netProfit = r(grossProfit + otherIncome - totalOperatingExpenses);
+      isLoss = netProfit < 0;
+      netLoss = isLoss ? r(Math.abs(netProfit)) : 0;
+      netMarginPct = totalRevenue > 0 ? Math.round(netProfit / totalRevenue * 1e3) / 10 : null;
+    }
+  }
+  const productProfitability = Array.from(productAgg.values()).map((item) => {
+    const rev = r(item.revenue);
+    const itemReliability = item.hasMissing ? "incomplete" : item.hasEstimate ? "estimated" : "actual";
+    const itemCogs = item.hasMissing ? null : r(item.knownCost);
+    const itemGp = itemCogs !== null ? r(rev - itemCogs) : null;
+    const itemMargin = itemGp !== null && rev > 0 ? Math.round(itemGp / rev * 1e3) / 10 : null;
+    return {
+      productId: item.productId,
+      name: item.name,
+      sku: item.sku,
+      unitsSold: item.unitsSold,
+      revenue: rev,
+      cogs: itemCogs,
+      grossProfit: itemGp,
+      marginPct: itemMargin,
+      reliability: itemReliability,
+      currentStock: item.currentStock
+    };
+  }).sort((a, b) => (b.grossProfit ?? -Infinity) - (a.grossProfit ?? -Infinity) || b.revenue - a.revenue);
+  const formulaExplanation = cogs === null ? `Gross Profit and Net Profit cannot be calculated reliably because ${salesMissingCostCount} of ${pSales.length} sale(s) lack recorded product cost prices.` : `Gross Profit = ${totalSales} (Sales) \u2212 ${cogs} (COGS) = ${grossProfit}. ${isLoss ? "Net Loss" : "Net Profit"} = ${grossProfit} (Gross Profit) + ${otherIncome} (Other Income) \u2212 ${coreOperatingExpenses} (Operating Expenses) \u2212 ${otherApplicableCosts} (Other Costs) = ${netProfit}. Inventory purchases (${inventoryPurchaseExpenses} expensed / ${recordedPurchasesTotal} POs) are excluded from expenses to prevent double-counting with COGS.`;
+  return {
+    currency,
+    granularity,
+    label,
+    startDate,
+    endDate,
+    salesCount: pSales.length,
+    expensesCount: pExpenses.length,
+    totalSales,
+    otherIncome,
+    totalRevenue,
+    cogs,
+    grossProfit,
+    grossMarginPct,
+    coreOperatingExpenses,
+    otherApplicableCosts,
+    totalOperatingExpenses,
+    netProfit,
+    netLoss,
+    isLoss,
+    netMarginPct,
+    reliability,
+    costReliability,
+    costCoveragePct,
+    salesWithActualCostCount,
+    salesWithEstimatedCostCount,
+    salesMissingCostCount,
+    cashCredit: {
+      cashFromImmediateSales,
+      downPaymentsOnCreditSales,
+      standaloneDebtPaymentsCollected,
+      otherIncomeCollected: otherIncome,
+      totalCashReceived,
+      creditSalesIssued,
+      creditSalesCount,
+      uncollectedFromPeriodSales,
+      collectionRatePct
+    },
+    inventoryMemo: {
+      inventoryPurchaseExpenses,
+      recordedPurchasesTotal,
+      recordedPurchasesPaid,
+      recordedPurchasesUnpaid,
+      doubleCountPrevented: inventoryPurchaseExpenses > 0 || recordedPurchasesTotal > 0
+    },
+    expenseCategories,
+    productProfitability,
+    formulaExplanation
+  };
+}
+function computeBalancesForBucket(params) {
+  const { currency, referenceDate } = params;
+  const r = (v) => roundForCurrency(v, currency);
+  const openCustDebts = params.debts.filter(
+    (d) => d.raw.debtType === "customer" && d.raw.status !== "paid" && Number(d.raw.remainingBalance || 0) > 0
+  );
+  const linkedSaleIds = /* @__PURE__ */ new Set();
+  const openDebtIds = /* @__PURE__ */ new Set();
+  for (const d of openCustDebts) {
+    openDebtIds.add(d.raw.id);
+    if (d.raw.saleId) linkedSaleIds.add(d.raw.saleId);
+  }
+  const unlinkedOpenSales = params.sales.filter(
+    (s) => Number(s.raw.balanceDue || 0) > 0 && !linkedSaleIds.has(s.raw.id) && !(s.raw.linkedDebtId && openDebtIds.has(s.raw.linkedDebtId))
+  );
+  const fromDebtLedger = r(
+    openCustDebts.reduce((acc, d) => acc + d.scaleAmount(Math.max(0, Number(d.raw.remainingBalance || 0))), 0)
+  );
+  const fromUnlinkedCreditSales = r(
+    unlinkedOpenSales.reduce((acc, s) => acc + s.scaleAmount(Math.max(0, Number(s.raw.balanceDue || 0))), 0)
+  );
+  const overdueCustDebts = openCustDebts.filter(
+    (d) => d.raw.status === "overdue" || isIsoDate(d.raw.dueDate) && d.raw.dueDate.slice(0, 10) < referenceDate
+  );
+  const overdueUnlinkedSales = unlinkedOpenSales.filter(
+    (s) => isIsoDate(s.raw.dueDate) && s.raw.dueDate.slice(0, 10) < referenceDate
+  );
+  const recOverdueAmount = r(
+    overdueCustDebts.reduce((a, d) => a + d.scaleAmount(Math.max(0, Number(d.raw.remainingBalance || 0))), 0) + overdueUnlinkedSales.reduce((a, s) => a + s.scaleAmount(Math.max(0, Number(s.raw.balanceDue || 0))), 0)
+  );
+  const openBizDebts = params.debts.filter(
+    (d) => d.raw.debtType === "business" && d.raw.status !== "paid" && Number(d.raw.remainingBalance || 0) > 0
+  );
+  const unpaidPurchases = params.purchases.filter((p) => p.raw.paymentStatus === "unpaid");
+  const unpaidExpenses = params.expenses.filter(
+    (e) => e.raw.paymentStatus === "unpaid" || e.raw.paymentStatus === "pending"
+  );
+  const fromBusinessDebts = r(
+    openBizDebts.reduce((a, d) => a + d.scaleAmount(Math.max(0, Number(d.raw.remainingBalance || 0))), 0)
+  );
+  const fromUnpaidPurchases = r(
+    unpaidPurchases.reduce((a, p) => a + p.scaleAmount(Math.max(0, Number(p.raw.totalCost || 0))), 0)
+  );
+  const fromUnpaidExpenses = r(
+    unpaidExpenses.reduce((a, e) => a + e.scaleAmount(Math.max(0, Number(e.raw.amount || 0))), 0)
+  );
+  const overdueBizDebts = openBizDebts.filter(
+    (d) => d.raw.status === "overdue" || isIsoDate(d.raw.dueDate) && d.raw.dueDate.slice(0, 10) < referenceDate
+  );
+  const overduePurchases = unpaidPurchases.filter(
+    (p) => isIsoDate(p.raw.dueDate) && p.raw.dueDate.slice(0, 10) < referenceDate
+  );
+  const overdueExpenses = unpaidExpenses.filter(
+    (e) => isIsoDate(e.raw.dueDate) && e.raw.dueDate.slice(0, 10) < referenceDate
+  );
+  const payOverdueAmount = r(
+    overdueBizDebts.reduce((a, d) => a + d.scaleAmount(Math.max(0, Number(d.raw.remainingBalance || 0))), 0) + overduePurchases.reduce((a, p) => a + p.scaleAmount(Math.max(0, Number(p.raw.totalCost || 0))), 0) + overdueExpenses.reduce((a, e) => a + e.scaleAmount(Math.max(0, Number(e.raw.amount || 0))), 0)
+  );
+  return {
+    receivables: {
+      totalOutstanding: r(fromDebtLedger + fromUnlinkedCreditSales),
+      fromDebtLedger,
+      fromUnlinkedCreditSales,
+      openCount: openCustDebts.length + unlinkedOpenSales.length,
+      overdueAmount: recOverdueAmount,
+      overdueCount: overdueCustDebts.length + overdueUnlinkedSales.length
+    },
+    payables: {
+      totalOutstanding: r(fromBusinessDebts + fromUnpaidPurchases + fromUnpaidExpenses),
+      fromBusinessDebts,
+      fromUnpaidPurchases,
+      fromUnpaidExpenses,
+      openCount: openBizDebts.length + unpaidPurchases.length + unpaidExpenses.length,
+      overdueAmount: payOverdueAmount,
+      overdueCount: overdueBizDebts.length + overduePurchases.length + overdueExpenses.length
+    }
+  };
+}
+function computeCompleteProfitLossReport(input) {
+  const tz = input.timezone || "UTC";
+  const primaryCurrency = normalizeCurrencyCode(input.currency) || "TZS";
+  const companyId = input.companyId?.trim() || null;
+  const branchId = input.branchId?.trim() || null;
+  const referenceDate = isIsoDate(input.referenceDate) ? input.referenceDate.slice(0, 10) : resolvePnlDateInTimezone(/* @__PURE__ */ new Date(), tz);
+  const products = (input.products || []).filter(
+    (p) => p.status !== "archived" && (!p.businessId || p.businessId === input.businessId)
+  );
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const allBizSales = (input.sales || []).filter((s) => !s.businessId || s.businessId === input.businessId);
+  const allBizIncomes = (input.incomes || []).filter((i) => !i.businessId || i.businessId === input.businessId);
+  const allBizExpenses = (input.expenses || []).filter((e) => !e.businessId || e.businessId === input.businessId);
+  const allBizPurchases = (input.purchases || []).filter((p) => !p.businessId || p.businessId === input.businessId);
+  const allBizDebts = (input.debts || []).filter((d) => !d.businessId || d.businessId === input.businessId);
+  const allBizDebtPayments = (input.debtPayments || []).filter(
+    (dp) => !dp.businessId || dp.businessId === input.businessId
+  );
+  const unassignedBranchRecordsCount = allBizSales.filter((s) => !s.branchId).length + allBizExpenses.filter((e) => !e.branchId).length;
+  const scopedSales = allBizSales.filter((s) => matchesScope(s, input.businessId, companyId, branchId));
+  const scopedIncomes = allBizIncomes.filter((i) => matchesScope(i, input.businessId, companyId, branchId));
+  const scopedExpenses = allBizExpenses.filter((e) => matchesScope(e, input.businessId, companyId, branchId));
+  const scopedPurchases = branchId ? [] : allBizPurchases;
+  const scopedDebts = allBizDebts.filter((d) => matchesScope(d, input.businessId, companyId, branchId));
+  const scopedDebtPayments = branchId ? [] : allBizDebtPayments;
+  let recordsWithoutCurrencyCount = 0;
+  const detectedCurrencies = /* @__PURE__ */ new Set();
+  const resolveRecCur = (raw) => {
+    const norm = normalizeCurrencyCode(raw);
+    if (!norm) {
+      recordsWithoutCurrencyCount += 1;
+      detectedCurrencies.add(primaryCurrency);
+      return primaryCurrency;
+    }
+    detectedCurrencies.add(norm);
+    return norm;
+  };
+  const normSales = scopedSales.map((s) => ({
+    raw: s,
+    date: recordDateOf(s.saleDate, s.createdAt, tz),
+    currency: resolveRecCur(s.currency),
+    scaleAmount: (n) => n
+  }));
+  const normIncomes = scopedIncomes.map((i) => ({
+    raw: i,
+    date: recordDateOf(i.incomeDate, i.createdAt, tz),
+    currency: resolveRecCur(i.currency),
+    scaleAmount: (n) => n
+  }));
+  const normExpenses = scopedExpenses.map((e) => ({
+    raw: e,
+    date: recordDateOf(e.expenseDate, e.createdAt, tz),
+    currency: resolveRecCur(e.currency),
+    scaleAmount: (n) => n
+  }));
+  const normPurchases = scopedPurchases.map((p) => ({
+    raw: p,
+    date: recordDateOf(p.purchaseDate, p.createdAt, tz),
+    currency: resolveRecCur(p.currency),
+    scaleAmount: (n) => n
+  }));
+  const normDebts = scopedDebts.map((d) => ({
+    raw: d,
+    date: recordDateOf(d.debtDate, d.createdAt, tz),
+    currency: resolveRecCur(d.currency),
+    scaleAmount: (n) => n
+  }));
+  const normDebtPayments = scopedDebtPayments.map((dp) => ({
+    raw: dp,
+    date: recordDateOf(dp.paymentDate, dp.createdAt, tz),
+    currency: resolveRecCur(dp.currency),
+    scaleAmount: (n) => n
+  }));
+  if (detectedCurrencies.size === 0) {
+    detectedCurrencies.add(primaryCurrency);
+  }
+  const availableCurrencies = Array.from(detectedCurrencies).sort(
+    (a, b) => a === primaryCurrency ? -1 : b === primaryCurrency ? 1 : a.localeCompare(b)
+  );
+  const hasMixedCurrencies = availableCurrencies.length > 1;
+  const bounds = getPnlPeriodBounds(input.granularity, referenceDate);
+  const buildBucket = (bucketCurrency, salesSet, incomesSet, expensesSet, purchasesSet, debtsSet, debtPaymentsSet) => {
+    const current = computeStatementForBucket({
+      currency: bucketCurrency,
+      granularity: input.granularity,
+      label: bounds.current.label,
+      startDate: bounds.current.start,
+      endDate: bounds.current.end,
+      sales: salesSet,
+      incomes: incomesSet,
+      expenses: expensesSet,
+      purchases: purchasesSet,
+      debtPayments: debtPaymentsSet,
+      productById,
+      primaryCurrency
+    });
+    const previous = computeStatementForBucket({
+      currency: bucketCurrency,
+      granularity: input.granularity,
+      label: bounds.previous.label,
+      startDate: bounds.previous.start,
+      endDate: bounds.previous.end,
+      sales: salesSet,
+      incomes: incomesSet,
+      expenses: expensesSet,
+      purchases: purchasesSet,
+      debtPayments: debtPaymentsSet,
+      productById,
+      primaryCurrency
+    });
+    const series = bounds.series.map((slot) => {
+      const st = computeStatementForBucket({
+        currency: bucketCurrency,
+        granularity: input.granularity,
+        label: slot.label,
+        startDate: slot.start,
+        endDate: slot.end,
+        sales: salesSet,
+        incomes: incomesSet,
+        expenses: expensesSet,
+        purchases: purchasesSet,
+        debtPayments: debtPaymentsSet,
+        productById,
+        primaryCurrency
+      });
+      return {
+        key: slot.key,
+        label: slot.label,
+        startDate: slot.start,
+        endDate: slot.end,
+        totalSales: st.totalSales,
+        otherIncome: st.otherIncome,
+        cogs: st.cogs,
+        grossProfit: st.grossProfit,
+        operatingExpenses: st.totalOperatingExpenses,
+        netProfit: st.netProfit,
+        cashReceived: st.cashCredit.totalCashReceived,
+        isLoss: st.isLoss,
+        reliability: st.reliability
+      };
+    });
+    const balances = computeBalancesForBucket({
+      currency: bucketCurrency,
+      referenceDate,
+      sales: salesSet,
+      debts: debtsSet,
+      purchases: purchasesSet,
+      expenses: expensesSet
+    });
+    return {
+      currency: bucketCurrency,
+      current,
+      previous,
+      comparison: {
+        previousLabel: previous.label,
+        previousStartDate: previous.startDate,
+        previousEndDate: previous.endDate,
+        totalSales: safeDelta(current.totalSales, previous.totalSales, bucketCurrency),
+        cogs: safeDelta(current.cogs, previous.cogs, bucketCurrency),
+        grossProfit: safeDelta(current.grossProfit, previous.grossProfit, bucketCurrency),
+        operatingExpenses: safeDelta(
+          current.totalOperatingExpenses,
+          previous.totalOperatingExpenses,
+          bucketCurrency
+        ),
+        netProfit: safeDelta(current.netProfit, previous.netProfit, bucketCurrency),
+        cashReceived: safeDelta(
+          current.cashCredit.totalCashReceived,
+          previous.cashCredit.totalCashReceived,
+          bucketCurrency
+        )
+      },
+      series,
+      receivables: balances.receivables,
+      payables: balances.payables
+    };
+  };
+  const currencyBuckets = {};
+  for (const cur of availableCurrencies) {
+    currencyBuckets[cur] = buildBucket(
+      cur,
+      normSales.filter((x) => x.currency === cur),
+      normIncomes.filter((x) => x.currency === cur),
+      normExpenses.filter((x) => x.currency === cur),
+      normPurchases.filter((x) => x.currency === cur),
+      normDebts.filter((x) => x.currency === cur),
+      normDebtPayments.filter((x) => x.currency === cur)
+    );
+  }
+  let isConsolidatedFx = false;
+  let fxNotice = null;
+  let fxRateUpdatedAtIso = null;
+  let fxStale = false;
+  const missingFxCurrencies = [];
+  const requestedCur = normalizeCurrencyCode(input.targetCurrency) || primaryCurrency;
+  let activeCurrency = availableCurrencies.includes(requestedCur) ? requestedCur : availableCurrencies[0];
+  let activeBucket = currencyBuckets[activeCurrency];
+  if (input.consolidateWithFx && hasMixedCurrencies) {
+    const rateByCur = /* @__PURE__ */ new Map();
+    for (const cur of availableCurrencies) {
+      if (cur === requestedCur) {
+        rateByCur.set(cur, 1);
+      } else {
+        const conv = convertAmountSafe({ amount: 1, currency: cur }, requestedCur, input.fxSnapshot);
+        if (conv.ok) {
+          rateByCur.set(cur, conv.rateUsed);
+          if (conv.stale) fxStale = true;
+          if (conv.rateUpdatedAtIso) fxRateUpdatedAtIso = conv.rateUpdatedAtIso;
+        } else {
+          missingFxCurrencies.push(cur);
+        }
+      }
+    }
+    if (missingFxCurrencies.length === 0) {
+      const bindScaler = (items) => items.map((x) => {
+        const factor = rateByCur.get(x.currency) ?? 1;
+        return {
+          ...x,
+          scaleAmount: (n) => n * factor
+        };
+      });
+      activeBucket = buildBucket(
+        requestedCur,
+        bindScaler(normSales),
+        bindScaler(normIncomes),
+        bindScaler(normExpenses),
+        bindScaler(normPurchases),
+        bindScaler(normDebts),
+        bindScaler(normDebtPayments)
+      );
+      activeCurrency = requestedCur;
+      isConsolidatedFx = true;
+      fxNotice = fxStale ? `Consolidated into ${requestedCur} using cached FX rates (may be outdated). Original currency buckets remain preserved.` : `Consolidated into ${requestedCur} using verified FX rates updated ${fxRateUpdatedAtIso || "recently"}.`;
+    } else {
+      fxNotice = `Cannot combine ${missingFxCurrencies.join(", ")} into ${requestedCur} because verified exchange rates are unavailable. Displaying ${activeCurrency} only to prevent mixed-currency errors.`;
+    }
+  } else if (hasMixedCurrencies) {
+    fxNotice = `Multiple currencies detected (${availableCurrencies.join(", ")}). Showing exact ${activeCurrency} records separately so amounts are never mixed.`;
+  }
+  const productsMissingCostCount = products.filter(
+    (p) => !Number.isFinite(Number(p.costPrice)) || Number(p.costPrice) <= 0
+  ).length;
+  const unpaidExpensesCount = scopedExpenses.filter(
+    (e) => e.paymentStatus === "unpaid" || e.paymentStatus === "pending"
+  ).length;
+  const debtsMissingDueDateCount = scopedDebts.filter(
+    (d) => d.status !== "paid" && !isIsoDate(d.dueDate)
+  ).length;
+  const disclosures = [];
+  if (activeBucket.current.salesMissingCostCount > 0) {
+    disclosures.push(
+      `${activeBucket.current.salesMissingCostCount} sale(s) in this period are missing reliable cost prices; profit is marked ${activeBucket.current.reliability}.`
+    );
+  }
+  if (activeBucket.current.salesWithEstimatedCostCount > 0) {
+    disclosures.push(
+      `${activeBucket.current.salesWithEstimatedCostCount} sale(s) used current inventory catalog cost prices (marked Estimated) because line-item cost was not captured at checkout.`
+    );
+  }
+  if (productsMissingCostCount > 0) {
+    disclosures.push(`${productsMissingCostCount} active product(s) do not have a cost price set in Inventory.`);
+  }
+  if (activeBucket.current.inventoryMemo.doubleCountPrevented) {
+    disclosures.push(
+      "Inventory purchases are shown separately and excluded from operating expenses to avoid double-counting with Cost of Goods Sold (COGS)."
+    );
+  }
+  if (unpaidExpensesCount > 0) {
+    disclosures.push(
+      `${unpaidExpensesCount} expense(s) are marked pending or unpaid and are also tracked under Outstanding Payables.`
+    );
+  }
+  if ((input.unconfirmedOfflineCount || 0) > 0) {
+    disclosures.push(
+      `${input.unconfirmedOfflineCount} unconfirmed offline record(s) are excluded until verified by Firebase.`
+    );
+  }
+  if (branchId && (scopedPurchases.length === 0 && allBizPurchases.length > 0)) {
+    disclosures.push(
+      "Branch-level view excludes legacy purchase orders and standalone debt payments that do not carry a branch ID."
+    );
+  }
+  if (fxNotice) {
+    disclosures.push(fxNotice);
+  }
+  return {
+    businessId: input.businessId,
+    businessName: input.businessName,
+    companyId,
+    branchId,
+    branchName: input.branchName || null,
+    primaryCurrency,
+    activeCurrency,
+    granularity: input.granularity,
+    referenceDate,
+    timezone: tz,
+    generatedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+    isConsolidatedFx,
+    fxNotice,
+    availableCurrencies,
+    currencyBuckets,
+    activeBucket,
+    dataQuality: {
+      salesMissingCostCount: activeBucket.current.salesMissingCostCount,
+      salesUsingCatalogCostEstimateCount: activeBucket.current.salesWithEstimatedCostCount,
+      productsMissingCostCount,
+      unpaidExpensesCount,
+      debtsMissingDueDateCount,
+      recordsWithoutCurrencyCount,
+      unconfirmedOfflineCount: input.unconfirmedOfflineCount || 0,
+      unassignedBranchRecordsCount,
+      hasMixedCurrencies,
+      availableCurrencies,
+      convertedToCurrency: isConsolidatedFx ? requestedCur : null,
+      fxRateUpdatedAtIso,
+      fxStale,
+      missingFxCurrencies,
+      disclosures
+    }
+  };
+}
+
 // shared/expiryEngine.ts
 function normalizeIsoDateCandidate(raw) {
   if (raw === null || raw === void 0) return null;
@@ -16785,57 +17843,6 @@ function registerCommunicationRoutes(app, ctx) {
   });
 }
 
-// shared/currencyEngine.ts
-var CORE_ISO_CURRENCIES = [
-  // African Currencies (12 required)
-  { code: "TZS", name: "Tanzanian Shilling", nativeName: "Shilingi ya Tanzania", symbol: "TSh", region: "africa", decimals: 0, countryHint: "Tanzania", aliases: ["shilingi", "tz", "tanzania"] },
-  { code: "KES", name: "Kenyan Shilling", nativeName: "Shilingi ya Kenya", symbol: "KSh", region: "africa", decimals: 0, countryHint: "Kenya", aliases: ["kenya", "ke", "ksh"] },
-  { code: "UGX", name: "Ugandan Shilling", nativeName: "Shilingi ya Uganda", symbol: "USh", region: "africa", decimals: 0, countryHint: "Uganda", aliases: ["uganda", "ug", "ush"] },
-  { code: "RWF", name: "Rwandan Franc", nativeName: "Ifaranga ry\u2019u Rwanda", symbol: "FRw", region: "africa", decimals: 0, countryHint: "Rwanda", aliases: ["rwanda", "rw", "franc"] },
-  { code: "BIF", name: "Burundian Franc", nativeName: "Ifaranga ry\u2019u Burundi", symbol: "FBu", region: "africa", decimals: 0, countryHint: "Burundi", aliases: ["burundi", "bi", "franc"] },
-  { code: "CDF", name: "Congolese Franc", nativeName: "Franc congolais", symbol: "FC", region: "africa", decimals: 2, countryHint: "DR Congo", aliases: ["congo", "drc", "cd", "kinshasa", "franc"] },
-  { code: "SSP", name: "South Sudanese Pound", nativeName: "South Sudanese Pound", symbol: "SSP", region: "africa", decimals: 2, countryHint: "South Sudan", aliases: ["south sudan", "juba", "ss"] },
-  { code: "SOS", name: "Somali Shilling", nativeName: "Shilin Soomaali", symbol: "Sh.So.", region: "africa", decimals: 0, countryHint: "Somalia", aliases: ["somalia", "mogadishu", "so"] },
-  { code: "ZAR", name: "South African Rand", nativeName: "South African Rand", symbol: "R", region: "africa", decimals: 2, countryHint: "South Africa", aliases: ["rand", "south africa", "za"] },
-  { code: "NGN", name: "Nigerian Naira", nativeName: "Nigerian Naira", symbol: "\u20A6", region: "africa", decimals: 2, countryHint: "Nigeria", aliases: ["naira", "nigeria", "ng"] },
-  { code: "GHS", name: "Ghanaian Cedi", nativeName: "Ghanaian Cedi", symbol: "\u20B5", region: "africa", decimals: 2, countryHint: "Ghana", aliases: ["cedi", "ghana", "gh"] },
-  { code: "EGP", name: "Egyptian Pound", nativeName: "Egyptian Pound", symbol: "E\xA3", region: "africa", decimals: 2, countryHint: "Egypt", aliases: ["egypt", "eg", "pound"] },
-  // International Currencies (11 required + preserved BRL/MXN)
-  { code: "USD", name: "US Dollar", nativeName: "US Dollar", symbol: "$", region: "international", decimals: 2, countryHint: "United States", aliases: ["dollar", "dola", "us", "usa"] },
-  { code: "EUR", name: "Euro", nativeName: "Euro", symbol: "\u20AC", region: "international", decimals: 2, countryHint: "Eurozone", aliases: ["euro", "eu", "europe", "yuro"] },
-  { code: "GBP", name: "British Pound", nativeName: "Pound Sterling", symbol: "\xA3", region: "international", decimals: 2, countryHint: "United Kingdom", aliases: ["pound", "sterling", "uk", "gb", "pauni"] },
-  { code: "CAD", name: "Canadian Dollar", nativeName: "Canadian Dollar", symbol: "CA$", region: "international", decimals: 2, countryHint: "Canada", aliases: ["canada", "ca", "dollar"] },
-  { code: "AUD", name: "Australian Dollar", nativeName: "Australian Dollar", symbol: "A$", region: "international", decimals: 2, countryHint: "Australia", aliases: ["australia", "au", "dollar"] },
-  { code: "CHF", name: "Swiss Franc", nativeName: "Schweizer Franken", symbol: "CHF", region: "international", decimals: 2, countryHint: "Switzerland", aliases: ["swiss", "switzerland", "ch", "franc"] },
-  { code: "JPY", name: "Japanese Yen", nativeName: "\u65E5\u672C\u5186", symbol: "\xA5", region: "international", decimals: 0, countryHint: "Japan", aliases: ["yen", "japan", "jp"] },
-  { code: "CNY", name: "Chinese Yuan", nativeName: "\u4EBA\u6C11\u5E01", symbol: "CN\xA5", region: "international", decimals: 2, countryHint: "China", aliases: ["yuan", "renminbi", "rmb", "china", "cn"] },
-  { code: "AED", name: "UAE Dirham", nativeName: "\u062F\u0631\u0647\u0645 \u0625\u0645\u0627\u0631\u0627\u062A\u064A", symbol: "AED", region: "international", decimals: 2, countryHint: "United Arab Emirates", aliases: ["dirham", "uae", "dubai", "ae"] },
-  { code: "SAR", name: "Saudi Riyal", nativeName: "\u0631\u064A\u0627\u0644 \u0633\u0639\u0648\u062F\u064A", symbol: "SAR", region: "international", decimals: 2, countryHint: "Saudi Arabia", aliases: ["riyal", "saudi", "sa"] },
-  { code: "INR", name: "Indian Rupee", nativeName: "\u092D\u093E\u0930\u0924\u0940\u092F \u0930\u0941\u092A\u092F\u093E", symbol: "\u20B9", region: "international", decimals: 2, countryHint: "India", aliases: ["rupee", "india", "in"] },
-  { code: "BRL", name: "Brazilian Real", nativeName: "Real Brasileiro", symbol: "R$", region: "international", decimals: 2, countryHint: "Brazil", aliases: ["real", "brazil", "br"] },
-  { code: "MXN", name: "Mexican Peso", nativeName: "Peso Mexicano", symbol: "MX$", region: "international", decimals: 2, countryHint: "Mexico", aliases: ["peso", "mexico", "mx"] }
-];
-var CORE_CURRENCY_CODES = CORE_ISO_CURRENCIES.map((c) => c.code);
-var CURRENCY_MAP = new Map(
-  CORE_ISO_CURRENCIES.map((c) => [c.code, c])
-);
-var ZERO_DECIMAL_CURRENCY_SET = new Set(
-  CORE_ISO_CURRENCIES.filter((c) => c.decimals === 0).map((c) => c.code)
-);
-function normalizeCurrencyCode(raw) {
-  if (typeof raw !== "string") return null;
-  const clean = raw.trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(clean)) return null;
-  return clean;
-}
-var FX_STALE_THRESHOLD_MS = 12 * 60 * 60 * 1e3;
-function isFxSnapshotStale(fetchedAtMs, nowMs = Date.now(), thresholdMs = FX_STALE_THRESHOLD_MS) {
-  if (typeof fetchedAtMs !== "number" || !Number.isFinite(fetchedAtMs) || fetchedAtMs <= 0) {
-    return true;
-  }
-  return nowMs - fetchedAtMs > thresholdMs;
-}
-
 // api/_fxRoutes.ts
 var DEFAULT_FX_PROVIDER_URL = "https://open.er-api.com/v6/latest/{BASE}";
 var MEMORY_CACHE_TTL_MS = 30 * 60 * 1e3;
@@ -19248,7 +20255,8 @@ async function verifyBusinessMemberPermission(firestoreBase, token, uid, busines
       return { ok: false, status: 403, error: `Forbidden: Missing ${requiredPerm} permission.` };
     }
   }
-  return { ok: true, ownerId, isOwner: false, rawBizFields };
+  const memberBranchId = fields?.branchId?.stringValue || null;
+  return { ok: true, ownerId, isOwner: false, branchId: memberBranchId, rawBizFields };
 }
 var SERVER_TRACKING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 function generateServerTrackingCandidate(year, length = 6) {
@@ -20504,7 +21512,8 @@ Respond in ${targetLanguage}.`,
       businessId,
       clientContext,
       userMessage = "",
-      prefetchedBizDoc = null
+      prefetchedBizDoc = null,
+      branchId = null
     } = params;
     const round2Local = (n) => Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
     const lowerMsg = userMessage.toLowerCase();
@@ -20928,6 +21937,72 @@ Respond in ${targetLanguage}.`,
       debts,
       customers
     });
+    const pnlBase = {
+      businessId,
+      businessName: bizName,
+      companyId: typeof bizDoc?.companyId === "string" ? bizDoc.companyId : null,
+      branchId: branchId || null,
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      referenceDate: todayIso,
+      products,
+      sales: mergedSales,
+      expenses,
+      incomes,
+      purchases,
+      debts,
+      debtPayments
+    };
+    const pnlDaily = computeCompleteProfitLossReport({ ...pnlBase, granularity: "daily" });
+    const pnlWeekly = computeCompleteProfitLossReport({ ...pnlBase, granularity: "weekly" });
+    const pnlMonthly = computeCompleteProfitLossReport({ ...pnlBase, granularity: "monthly" });
+    const pnlYearly = computeCompleteProfitLossReport({ ...pnlBase, granularity: "yearly" });
+    const summarizeServerPnl = (r) => {
+      const c = r.activeBucket.current;
+      return {
+        currency: r.activeCurrency,
+        label: c.label,
+        startDate: c.startDate,
+        endDate: c.endDate,
+        totalSales: c.totalSales,
+        otherIncome: c.otherIncome,
+        totalRevenue: c.totalRevenue,
+        cogs: c.cogs,
+        grossProfit: c.grossProfit,
+        coreOperatingExpenses: c.coreOperatingExpenses,
+        otherApplicableCosts: c.otherApplicableCosts,
+        totalOperatingExpenses: c.totalOperatingExpenses,
+        netProfit: c.netProfit,
+        netLoss: c.netLoss,
+        isLoss: c.isLoss,
+        grossMarginPct: c.grossMarginPct,
+        netMarginPct: c.netMarginPct,
+        reliability: c.reliability,
+        costReliability: c.costReliability,
+        costCoveragePct: c.costCoveragePct,
+        salesMissingCostCount: c.salesMissingCostCount,
+        salesWithEstimatedCostCount: c.salesWithEstimatedCostCount,
+        formulaExplanation: c.formulaExplanation,
+        comparison: r.activeBucket.comparison
+      };
+    };
+    const profitLossSummary = {
+      branchId: branchId || null,
+      currency: pnlMonthly.activeCurrency,
+      availableCurrencies: pnlMonthly.availableCurrencies,
+      hasMixedCurrencies: pnlMonthly.dataQuality.hasMixedCurrencies,
+      daily: summarizeServerPnl(pnlDaily),
+      weekly: summarizeServerPnl(pnlWeekly),
+      monthly: summarizeServerPnl(pnlMonthly),
+      yearly: summarizeServerPnl(pnlYearly),
+      biggestExpensesThisMonth: pnlMonthly.activeBucket.current.expenseCategories.filter((c) => c.group !== "inventory_memo").slice(0, 5),
+      topProfitableProductsThisMonth: pnlMonthly.activeBucket.current.productProfitability.slice(0, 5),
+      cashVsCreditThisMonth: pnlMonthly.activeBucket.current.cashCredit,
+      inventoryMemoThisMonth: pnlMonthly.activeBucket.current.inventoryMemo,
+      receivables: pnlMonthly.activeBucket.receivables,
+      payables: pnlMonthly.activeBucket.payables,
+      disclosures: pnlMonthly.dataQuality.disclosures
+    };
     return {
       ...clientContext,
       businessId,
@@ -20943,6 +22018,7 @@ Respond in ${targetLanguage}.`,
         unavailableSections
       },
       businessBrain,
+      profitLossSummary,
       monthlyMetrics: {
         currentMonth: businessBrain.currentMonth,
         rolling30d: businessBrain.rolling30d,
@@ -23526,6 +24602,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
         return;
       }
       let authorizedOwnerId = verified.uid;
+      let authorizedBranchId = null;
       let prefetchedBizDoc = null;
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
       const projectEnc = encodeURIComponent(firebaseConfig.projectId);
@@ -23551,6 +24628,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           return;
         }
         authorizedOwnerId = accessCheck.ownerId;
+        authorizedBranchId = "branchId" in accessCheck ? accessCheck.branchId ?? null : null;
         prefetchedBizDoc = "rawBizFields" in accessCheck && accessCheck.rawBizFields ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId } : null;
       }
       const generateAiContentStream = options?.aiDeps?.generateContentStream ?? runGeminiGenerateContentStream;
@@ -23577,7 +24655,8 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
               businessId: requestedBusinessId,
               clientContext: clientBusinessContext,
               userMessage: message,
-              prefetchedBizDoc
+              prefetchedBizDoc,
+              branchId: authorizedBranchId
             });
           } catch (ctxErr) {
             console.warn(
@@ -23619,6 +24698,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             } : {},
             totals: businessContext.totals,
             verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
+            profitLossSummary: businessContext.profitLossSummary,
             debtSummary: businessContext.debtSummary,
             topProducts: Array.isArray(businessContext.topProducts) ? businessContext.topProducts.slice(0, 6) : [],
             lowStockProducts: Array.isArray(businessContext.lowStockProducts) ? businessContext.lowStockProducts.slice(0, 8) : [],
@@ -23694,8 +24774,9 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           `Required response language is ${targetLanguage} (${langCode}). Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, expiry dates, livestock records, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
           "Never fabricate missing sales, profits, expenses, stock, debts, ETAs, expiration dates, weather forecasts, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.",
           "Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday\u2013Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.",
-          'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
-          "For debt questions, clearly separate customer receivables (`debtSummary.customerDebts`) from business/supplier payables (`debtSummary.businessDebts`), citing exact amounts and overdue counts in the user\u2019s selected language.",
+          'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `profitLossSummary` / `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
+          "COMPLETE PROFIT & LOSS ANALYTICS (USE `profitLossSummary`): When answering how much profit the business made, whether it is making a loss, what the biggest expenses are, which products generate the most profit, or how the business is performing this month: (a) read exact figures from `profitLossSummary.daily` / `.weekly` / `.monthly` / `.yearly`, `biggestExpensesThisMonth`, `topProfitableProductsThisMonth`, `cashVsCreditThisMonth`, `receivables`, and `payables`; (b) explicitly explain the formulas: `Gross Profit = Total Sales Revenue - COGS` and `Net Profit/Loss = Gross Profit + Other Income - Operating Expenses - Other Applicable Costs` (note inventory purchases are excluded from Operating Expenses to avoid double-counting with COGS); (c) clearly state a NET LOSS when `isLoss` is true (`netLoss` amount); (d) cite every disclosure in `profitLossSummary.disclosures` including missing product costs, estimated catalog costs, or mixed currencies \u2014 NEVER invent figures or mix currencies without verified FX rates.",
+          "For debt questions, clearly separate customer receivables (`profitLossSummary.receivables` / `debtSummary.customerDebts`) from business/supplier payables (`profitLossSummary.payables` / `debtSummary.businessDebts`), citing exact amounts and overdue counts in the user\u2019s selected language.",
           "Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.",
           "",
           `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):

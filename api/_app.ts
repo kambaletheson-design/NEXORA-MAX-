@@ -93,6 +93,7 @@ import {
   WEEKLY_CYCLE_TIMEZONE,
 } from '../shared/weeklyCycleEngine.js';
 import { computeBusinessBrainSnapshot } from '../shared/businessBrainEngine.js';
+import { computeCompleteProfitLossReport } from '../shared/profitLossEngine.js';
 import {
   cleanText,
   normalizeScannedItem,
@@ -1349,6 +1350,7 @@ async function verifyBusinessMemberPermission(
       ok: true;
       ownerId: string;
       isOwner: boolean;
+      branchId?: string | null;
       rawBizFields?: Record<string, Record<string, unknown>> | null;
     }
   | { ok: false; status: number; error: string }
@@ -1433,6 +1435,7 @@ async function verifyBusinessMemberPermission(
       businessId?: { stringValue?: string };
       memberUid?: { stringValue?: string };
       status?: { stringValue?: string };
+      branchId?: { stringValue?: string };
       permissions?: {
         mapValue?: {
           fields?: Record<string, { booleanValue?: boolean }>;
@@ -1460,7 +1463,8 @@ async function verifyBusinessMemberPermission(
     }
   }
 
-  return { ok: true, ownerId, isOwner: false, rawBizFields };
+  const memberBranchId = fields?.branchId?.stringValue || null;
+  return { ok: true, ownerId, isOwner: false, branchId: memberBranchId, rawBizFields };
 }
 
 export interface VerifiedApiAccount {
@@ -1496,6 +1500,7 @@ export interface CreateApiAppOptions {
           ok: true;
           ownerId: string;
           isOwner: boolean;
+          branchId?: string | null;
           rawBizFields?: Record<string, Record<string, unknown>> | null;
         }
       | { ok: false; status: number; error: string }
@@ -1525,6 +1530,7 @@ export interface CreateApiAppOptions {
       clientContext: Record<string, unknown>;
       userMessage?: string;
       prefetchedBizDoc?: Record<string, unknown> | null;
+      branchId?: string | null;
     }) => Promise<Record<string, unknown>>;
     searchVisuals?: (
       query: string,
@@ -3029,6 +3035,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     clientContext: Record<string, unknown>;
     userMessage?: string;
     prefetchedBizDoc?: Record<string, unknown> | null;
+    branchId?: string | null;
   }): Promise<Record<string, unknown>> {
     const {
       firestoreBase,
@@ -3038,6 +3045,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       clientContext,
       userMessage = '',
       prefetchedBizDoc = null,
+      branchId = null,
     } = params;
     const round2Local = (n: number) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : 0);
 
@@ -3557,6 +3565,75 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       customers,
     });
 
+    const pnlBase = {
+      businessId,
+      businessName: bizName,
+      companyId: typeof bizDoc?.companyId === 'string' ? bizDoc.companyId : null,
+      branchId: branchId || null,
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      referenceDate: todayIso,
+      products,
+      sales: mergedSales,
+      expenses,
+      incomes,
+      purchases,
+      debts,
+      debtPayments,
+    };
+    const pnlDaily = computeCompleteProfitLossReport({ ...pnlBase, granularity: 'daily' });
+    const pnlWeekly = computeCompleteProfitLossReport({ ...pnlBase, granularity: 'weekly' });
+    const pnlMonthly = computeCompleteProfitLossReport({ ...pnlBase, granularity: 'monthly' });
+    const pnlYearly = computeCompleteProfitLossReport({ ...pnlBase, granularity: 'yearly' });
+    const summarizeServerPnl = (r: ReturnType<typeof computeCompleteProfitLossReport>) => {
+      const c = r.activeBucket.current;
+      return {
+        currency: r.activeCurrency,
+        label: c.label,
+        startDate: c.startDate,
+        endDate: c.endDate,
+        totalSales: c.totalSales,
+        otherIncome: c.otherIncome,
+        totalRevenue: c.totalRevenue,
+        cogs: c.cogs,
+        grossProfit: c.grossProfit,
+        coreOperatingExpenses: c.coreOperatingExpenses,
+        otherApplicableCosts: c.otherApplicableCosts,
+        totalOperatingExpenses: c.totalOperatingExpenses,
+        netProfit: c.netProfit,
+        netLoss: c.netLoss,
+        isLoss: c.isLoss,
+        grossMarginPct: c.grossMarginPct,
+        netMarginPct: c.netMarginPct,
+        reliability: c.reliability,
+        costReliability: c.costReliability,
+        costCoveragePct: c.costCoveragePct,
+        salesMissingCostCount: c.salesMissingCostCount,
+        salesWithEstimatedCostCount: c.salesWithEstimatedCostCount,
+        formulaExplanation: c.formulaExplanation,
+        comparison: r.activeBucket.comparison,
+      };
+    };
+    const profitLossSummary = {
+      branchId: branchId || null,
+      currency: pnlMonthly.activeCurrency,
+      availableCurrencies: pnlMonthly.availableCurrencies,
+      hasMixedCurrencies: pnlMonthly.dataQuality.hasMixedCurrencies,
+      daily: summarizeServerPnl(pnlDaily),
+      weekly: summarizeServerPnl(pnlWeekly),
+      monthly: summarizeServerPnl(pnlMonthly),
+      yearly: summarizeServerPnl(pnlYearly),
+      biggestExpensesThisMonth: pnlMonthly.activeBucket.current.expenseCategories
+        .filter((c) => c.group !== 'inventory_memo')
+        .slice(0, 5),
+      topProfitableProductsThisMonth: pnlMonthly.activeBucket.current.productProfitability.slice(0, 5),
+      cashVsCreditThisMonth: pnlMonthly.activeBucket.current.cashCredit,
+      inventoryMemoThisMonth: pnlMonthly.activeBucket.current.inventoryMemo,
+      receivables: pnlMonthly.activeBucket.receivables,
+      payables: pnlMonthly.activeBucket.payables,
+      disclosures: pnlMonthly.dataQuality.disclosures,
+    };
+
     return {
       ...clientContext,
       businessId,
@@ -3573,6 +3650,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         unavailableSections,
       },
       businessBrain,
+      profitLossSummary,
       monthlyMetrics: {
         currentMonth: businessBrain.currentMonth,
         rolling30d: businessBrain.rolling30d,
@@ -6605,6 +6683,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       let authorizedOwnerId = verified.uid;
+      let authorizedBranchId: string | null = null;
       let prefetchedBizDoc: Record<string, unknown> | null = null;
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
       const projectEnc = encodeURIComponent(firebaseConfig.projectId);
@@ -6631,6 +6710,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           return;
         }
         authorizedOwnerId = accessCheck.ownerId;
+        authorizedBranchId =
+          'branchId' in accessCheck ? (accessCheck.branchId ?? null) : null;
         prefetchedBizDoc =
           'rawBizFields' in accessCheck && accessCheck.rawBizFields
             ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId }
@@ -6668,6 +6749,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               clientContext: clientBusinessContext,
               userMessage: message,
               prefetchedBizDoc,
+              branchId: authorizedBranchId,
             });
           } catch (ctxErr) {
             console.warn(
@@ -6717,6 +6799,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               : {}),
             totals: businessContext.totals,
             verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
+            profitLossSummary: businessContext.profitLossSummary,
             debtSummary: businessContext.debtSummary,
             topProducts: Array.isArray(businessContext.topProducts)
               ? businessContext.topProducts.slice(0, 6)
@@ -6828,8 +6911,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               `Required response language is ${targetLanguage} (${langCode}). Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, expiry dates, livestock records, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
               'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, expiration dates, weather forecasts, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.',
               'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
-              'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
-              'For debt questions, clearly separate customer receivables (`debtSummary.customerDebts`) from business/supplier payables (`debtSummary.businessDebts`), citing exact amounts and overdue counts in the user’s selected language.',
+              'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `profitLossSummary` / `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
+              'COMPLETE PROFIT & LOSS ANALYTICS (USE `profitLossSummary`): When answering how much profit the business made, whether it is making a loss, what the biggest expenses are, which products generate the most profit, or how the business is performing this month: (a) read exact figures from `profitLossSummary.daily` / `.weekly` / `.monthly` / `.yearly`, `biggestExpensesThisMonth`, `topProfitableProductsThisMonth`, `cashVsCreditThisMonth`, `receivables`, and `payables`; (b) explicitly explain the formulas: `Gross Profit = Total Sales Revenue - COGS` and `Net Profit/Loss = Gross Profit + Other Income - Operating Expenses - Other Applicable Costs` (note inventory purchases are excluded from Operating Expenses to avoid double-counting with COGS); (c) clearly state a NET LOSS when `isLoss` is true (`netLoss` amount); (d) cite every disclosure in `profitLossSummary.disclosures` including missing product costs, estimated catalog costs, or mixed currencies — NEVER invent figures or mix currencies without verified FX rates.',
+              'For debt questions, clearly separate customer receivables (`profitLossSummary.receivables` / `debtSummary.customerDebts`) from business/supplier payables (`profitLossSummary.payables` / `debtSummary.businessDebts`), citing exact amounts and overdue counts in the user’s selected language.',
               'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
               '',
               `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,

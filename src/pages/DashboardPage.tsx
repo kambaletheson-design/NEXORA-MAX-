@@ -69,6 +69,11 @@ const DailyAiSummaryCard = lazy(() =>
     default: m.DailyAiSummaryCard,
   })),
 );
+const ProfitLossAnalyticsModule = lazy(() =>
+  import('../components/reports/ProfitLossAnalyticsModule').then((m) => ({
+    default: m.ProfitLossAnalyticsModule,
+  })),
+);
 const NexoraAiAssistantWidget = lazy(() =>
   import('../components/dashboard/NexoraAiAssistantWidget').then((m) => ({
     default: m.NexoraAiAssistantWidget,
@@ -860,6 +865,7 @@ export function DashboardPage() {
               </div>
             }
           >
+            <ProfitLossAnalyticsModule mode="compact" defaultGranularity="monthly" />
             <DailyAiSummaryCard analytics={analytics} range={range} />
             <NexoraAiAssistantWidget />
             <NexoraGuardOverviewCard />

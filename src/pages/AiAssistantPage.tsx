@@ -205,6 +205,7 @@ export function AiAssistantPage() {
   const [feedbackMap, setFeedbackMap] = useState<Record<string, AiMessageFeedback>>({});
   const [streamActive, setStreamActive] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
 
   const chatDraftKey = activeBusiness
     ? `nexora_ai_draft_${activeBusiness.id}`
@@ -280,12 +281,21 @@ export function AiAssistantPage() {
   }, [activeBusiness?.id]);
 
   useEffect(() => {
+    const q = (searchParams.get('q') || '').trim();
     if (focusSection === 'reports') {
       setActiveTab('reports');
-    } else if (searchParams.get('tab') === 'chat') {
+    } else if (searchParams.get('tab') === 'chat' || q) {
       setActiveTab('chat');
     }
-  }, [focusSection, searchParams]);
+    if (q) {
+      setQueuedPrompt(q);
+      setChatInput(q);
+      const next = new URLSearchParams(searchParams);
+      next.delete('q');
+      if (!next.get('tab')) next.set('tab', 'chat');
+      setSearchParams(next, { replace: true });
+    }
+  }, [focusSection, searchParams, setSearchParams]);
 
   useEffect(() => {
     return () => {
@@ -703,6 +713,14 @@ export function AiAssistantPage() {
       setChatLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!queuedPrompt || activeTab !== 'chat' || chatLoading || aiStatus !== 'available') return;
+    const promptToSend = queuedPrompt;
+    setQueuedPrompt(null);
+    void handleSendChat(promptToSend);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queuedPrompt, activeTab, chatLoading, aiStatus, activeBusiness?.id]);
 
   const globalStarterQuestions = [
     t('nexoraBi.starterGlobal.q1'),

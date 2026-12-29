@@ -33,6 +33,7 @@ import {
   getWeeklyCycleBounds,
   resolveWeeklyCycleTimezone,
 } from '../../shared/weeklyCycleEngine';
+import { computeCompleteProfitLossReport } from '../../shared/profitLossEngine';
 
 export interface DailyTrendPoint {
   date: string;
@@ -475,6 +476,75 @@ export function buildBusinessAiSnapshot(
     previousWeekReport: closedWeeklyReports[0] ?? null,
   });
 
+  const pnlBaseInput = {
+    businessId: business.id,
+    businessName: business.name,
+    companyId: business.companyId ?? null,
+    currency: business.currency,
+    timezone: effectiveWeeklyTz,
+    referenceDate: todayIso,
+    products: allProducts.length > 0 ? allProducts : analytics.lowStockProducts,
+    sales: allSales,
+    expenses: allExpenses,
+    incomes: allIncomes,
+    purchases: extra?.purchases ?? [],
+    debts: bizDebtsList,
+    debtPayments: extra?.debtPayments ?? [],
+  };
+  const pnlDaily = computeCompleteProfitLossReport({ ...pnlBaseInput, granularity: 'daily' });
+  const pnlWeekly = computeCompleteProfitLossReport({ ...pnlBaseInput, granularity: 'weekly' });
+  const pnlMonthly = computeCompleteProfitLossReport({ ...pnlBaseInput, granularity: 'monthly' });
+  const pnlYearly = computeCompleteProfitLossReport({ ...pnlBaseInput, granularity: 'yearly' });
+
+  const summarizePnlBucket = (r: ReturnType<typeof computeCompleteProfitLossReport>) => {
+    const cur = r.activeBucket.current;
+    return {
+      currency: r.activeCurrency,
+      label: cur.label,
+      startDate: cur.startDate,
+      endDate: cur.endDate,
+      totalSales: cur.totalSales,
+      otherIncome: cur.otherIncome,
+      totalRevenue: cur.totalRevenue,
+      cogs: cur.cogs,
+      grossProfit: cur.grossProfit,
+      coreOperatingExpenses: cur.coreOperatingExpenses,
+      otherApplicableCosts: cur.otherApplicableCosts,
+      totalOperatingExpenses: cur.totalOperatingExpenses,
+      netProfit: cur.netProfit,
+      netLoss: cur.netLoss,
+      isLoss: cur.isLoss,
+      grossMarginPct: cur.grossMarginPct,
+      netMarginPct: cur.netMarginPct,
+      reliability: cur.reliability,
+      costReliability: cur.costReliability,
+      costCoveragePct: cur.costCoveragePct,
+      salesMissingCostCount: cur.salesMissingCostCount,
+      salesWithEstimatedCostCount: cur.salesWithEstimatedCostCount,
+      formulaExplanation: cur.formulaExplanation,
+      comparison: r.activeBucket.comparison,
+    };
+  };
+
+  const profitLossSummary = {
+    currency: pnlMonthly.activeCurrency,
+    availableCurrencies: pnlMonthly.availableCurrencies,
+    hasMixedCurrencies: pnlMonthly.dataQuality.hasMixedCurrencies,
+    daily: summarizePnlBucket(pnlDaily),
+    weekly: summarizePnlBucket(pnlWeekly),
+    monthly: summarizePnlBucket(pnlMonthly),
+    yearly: summarizePnlBucket(pnlYearly),
+    biggestExpensesThisMonth: pnlMonthly.activeBucket.current.expenseCategories
+      .filter((c) => c.group !== 'inventory_memo')
+      .slice(0, 5),
+    topProfitableProductsThisMonth: pnlMonthly.activeBucket.current.productProfitability.slice(0, 5),
+    cashVsCreditThisMonth: pnlMonthly.activeBucket.current.cashCredit,
+    inventoryMemoThisMonth: pnlMonthly.activeBucket.current.inventoryMemo,
+    receivables: pnlMonthly.activeBucket.receivables,
+    payables: pnlMonthly.activeBucket.payables,
+    disclosures: pnlMonthly.dataQuality.disclosures,
+  };
+
   return {
     businessId: business.id,
     businessName: business.name,
@@ -577,6 +647,7 @@ export function buildBusinessAiSnapshot(
       productCount: analytics.activeProductCount,
       lowStockCount: analytics.lowStockProducts.length,
     },
+    profitLossSummary,
     debtSummary: {
       customerDebts: {
         label: 'Customer Receivables',
