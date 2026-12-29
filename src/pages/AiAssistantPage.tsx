@@ -417,6 +417,7 @@ export function AiAssistantPage() {
 
   const handleSelectConversation = async (conv: AiConversation) => {
     if (chatLoading) return;
+    stopSpeakingBusinessText();
     setActiveConversationId(conv.id);
     setChatSavingState('idle');
     setChatSaveError(null);
@@ -440,6 +441,7 @@ export function AiAssistantPage() {
 
   const handleNewConversation = () => {
     if (chatLoading) return;
+    stopSpeakingBusinessText();
     setActiveConversationId(null);
     setLocalSessionId(createChatSessionId());
     setChatMessages([]);
@@ -618,7 +620,7 @@ export function AiAssistantPage() {
         }
 
         if (voiceReadAloud && result.reply) {
-          speakBusinessText(result.reply, language || 'sw');
+          speakBusinessText(result.reply, language || 'sw', undefined, { id: streamMsgId });
         }
 
         // Also mirror into aiChats/{userId} + localStorage["nexora_ai_chats"] backup

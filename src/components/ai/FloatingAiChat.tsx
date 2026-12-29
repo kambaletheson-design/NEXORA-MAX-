@@ -48,10 +48,12 @@ import {
 import { AiFormattedMessage } from './AiFormattedMessage';
 import { AiImageLightbox, AiVisualGallery, AiVisualNotice } from './AiVisualGallery';
 import {
+  SpeechPlaybackBar,
   VoiceMicButton,
   VoiceReadAloudToggle,
   speakBusinessText,
   stopSpeakingBusinessText,
+  useSpeechPlayback,
 } from './VoiceAssistantControls';
 
 interface FloatingMessage {
@@ -209,7 +211,7 @@ export function FloatingAiChat() {
   const [loading, setLoading] = useState(false);
   const [streamActive, setStreamActive] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => loadVoiceEnabledPreference());
-  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const speech = useSpeechPlayback();
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [attachedImage, setAttachedImage] = useState<AiUserImageAttachment | null>(null);
@@ -287,7 +289,6 @@ export function FloatingAiChat() {
   useEffect(() => {
     if (!open) {
       stopSpeakingBusinessText();
-      setSpeakingMsgId(null);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -369,28 +370,23 @@ export function FloatingAiChat() {
     saveVoiceEnabledPreference(next);
     if (!next) {
       stopSpeakingBusinessText();
-      setSpeakingMsgId(null);
     }
   };
 
   const handleToggleSpeakMsg = (msg: FloatingMessage) => {
-    if (speakingMsgId === msg.id) {
+    const isActiveForMsg =
+      speech.activeId === msg.id &&
+      (speech.status === 'loading' || speech.status === 'playing');
+    if (isActiveForMsg) {
       stopSpeakingBusinessText();
-      setSpeakingMsgId(null);
       return;
     }
-    const ok = speakBusinessText(msg.text, language || 'sw', () => {
-      setSpeakingMsgId(null);
-    });
-    if (ok) {
-      setSpeakingMsgId(msg.id);
-    }
+    speakBusinessText(msg.text, language || 'sw', undefined, { id: msg.id });
   };
 
   const handleStartNewChat = () => {
     if (loading) return;
     stopSpeakingBusinessText();
-    setSpeakingMsgId(null);
     setActiveSessionId(createChatSessionId());
     setMessages([]);
     setInput('');
@@ -450,7 +446,6 @@ export function FloatingAiChat() {
     const found = sessions.find((s) => s.sessionId === sessionId);
     if (!found) return;
     stopSpeakingBusinessText();
-    setSpeakingMsgId(null);
     setActiveSessionId(found.sessionId);
     setAttachedImage(null);
     setMessages(
@@ -613,10 +608,7 @@ export function FloatingAiChat() {
 
         // Auto-speak reply when voice is ON
         if (voiceEnabled && result.reply) {
-          setSpeakingMsgId(streamMsgId);
-          speakBusinessText(result.reply, language || 'sw', () => {
-            setSpeakingMsgId((prev) => (prev === streamMsgId ? null : prev));
-          });
+          speakBusinessText(result.reply, language || 'sw', undefined, { id: streamMsgId });
         }
       } else if (result.aborted) {
         setMessages((prev) =>
@@ -900,7 +892,11 @@ export function FloatingAiChat() {
                 ) : (
                   <>
                     {messages.map((msg, idx) => {
-                      const isSpeaking = speakingMsgId === msg.id;
+                      const isSpeechSelected =
+                        speech.activeId === msg.id && speech.status !== 'idle';
+                      const isSpeaking =
+                        speech.activeId === msg.id &&
+                        (speech.status === 'loading' || speech.status === 'playing');
                       const isLong = msg.role === 'assistant' && !msg.isError && msg.text.length > 180;
                       const formattedTime = formatChatTimestamp(msg.timestamp);
                       const feedback = feedbackMap[msg.id] ?? null;
@@ -976,6 +972,19 @@ export function FloatingAiChat() {
 
                             {msg.visualNotice && (
                               <AiVisualNotice notice={msg.visualNotice} />
+                            )}
+
+                            {!msg.isStreaming && isSpeechSelected && (
+                              <SpeechPlaybackBar
+                                speech={speech}
+                                language={language || 'sw'}
+                                compact
+                                onPlayFromStart={() =>
+                                  speakBusinessText(msg.text, language || 'sw', undefined, {
+                                    id: msg.id,
+                                  })
+                                }
+                              />
                             )}
 
                             <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-700/70">

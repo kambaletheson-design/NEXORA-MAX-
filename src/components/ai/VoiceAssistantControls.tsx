@@ -1,45 +1,36 @@
-import { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  Loader2,
+  Mic,
+  MicOff,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { getSpeechBaseLanguage, resolveSpeechLocale } from '../../../shared/aiSpeechEngine';
+import {
+  getSpeechSnapshot,
+  pauseSpeech,
+  replaySpeech,
+  resumeSpeech,
+  startSpeech,
+  stopSpeech,
+  subscribeSpeechState,
+  type SpeechSnapshot,
+} from '../../lib/aiSpeechController';
 
-const SPEECH_LANG_MAP: Record<string, string> = {
-  en: 'en-US',
-  sw: 'sw-TZ',
-  fr: 'fr-FR',
-  ar: 'ar-SA',
-  es: 'es-ES',
-  pt: 'pt-BR',
-  de: 'de-DE',
-  zh: 'zh-CN',
-  ja: 'ja-JP',
-  hi: 'hi-IN',
-  it: 'it-IT',
-  ru: 'ru-RU',
-  tr: 'tr-TR',
-  id: 'id-ID',
-  ko: 'ko-KR',
+export {
+  getSpeechSnapshot,
+  pauseSpeech,
+  replaySpeech,
+  resolveSpeechLocale,
+  resumeSpeech,
+  subscribeSpeechState,
+  type SpeechSnapshot,
 };
-
-const FEMALE_VOICE_HINTS = [
-  'female',
-  'woman',
-  'amani',
-  'zuri',
-  'rehema',
-  'neema',
-  'zawadi',
-  'salma',
-  'halima',
-  'fatuma',
-  'subira',
-  'rafiki',
-  'sw-ke-zuri',
-  'sw-tz-rehema',
-  'google kiswahili',
-  'samantha',
-  'aria',
-  'jenny',
-  'zira',
-];
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -66,39 +57,6 @@ interface SpeechRecognitionInstanceLike {
 }
 type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
 
-let cachedVoices: SpeechSynthesisVoice[] = [];
-let voiceListenerBound = false;
-
-function refreshCachedVoices(): SpeechSynthesisVoice[] {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
-  try {
-    const list = window.speechSynthesis.getVoices();
-    if (Array.isArray(list) && list.length > 0) {
-      cachedVoices = list;
-    }
-    if (!voiceListenerBound && typeof window.speechSynthesis.addEventListener === 'function') {
-      voiceListenerBound = true;
-      window.speechSynthesis.addEventListener('voiceschanged', () => {
-        try {
-          const updated = window.speechSynthesis.getVoices();
-          if (Array.isArray(updated) && updated.length > 0) {
-            cachedVoices = updated;
-          }
-        } catch {
-          // Ignore voiceschanged errors
-        }
-      });
-    }
-    return cachedVoices;
-  } catch {
-    return [];
-  }
-}
-
-if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-  refreshCachedVoices();
-}
-
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -108,124 +66,255 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-export function resolveSpeechLocale(language?: string | null): string {
-  const base = (language || 'sw').trim().toLowerCase().split(/[-_]/)[0];
-  return SPEECH_LANG_MAP[base] || 'sw-TZ';
-}
-
-function stripMarkdownForSpeech(raw: string): string {
-  return raw
-    .replace(/\[\[VISUAL_QUERY:[^\]]*\]\]/gi, ' ')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*•]\s+/gm, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/^\|?[\s:-]+\|[\s|:-]*$/gm, ' ')
-    .replace(/[|*_~>#]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function pickPreferredVoice(locale: string): SpeechSynthesisVoice | null {
-  const voices = refreshCachedVoices();
-  if (voices.length === 0) return null;
-
-  const base = locale.split('-')[0].toLowerCase();
-  const localeLower = locale.toLowerCase();
-
-  const matchesFemaleHint = (voice: SpeechSynthesisVoice): boolean => {
-    const haystack = `${voice.name} ${voice.voiceURI}`.toLowerCase();
-    return FEMALE_VOICE_HINTS.some((hint) => haystack.includes(hint));
-  };
-
-  // Prefer Swahili female voice first when speaking Swahili
-  const exactLocaleVoices = voices.filter((v) => v.lang.toLowerCase().replace('_', '-') === localeLower);
-  const exactFemale = exactLocaleVoices.find(matchesFemaleHint);
-  if (exactFemale) return exactFemale;
-
-  const baseVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(base));
-  const baseFemale = baseVoices.find(matchesFemaleHint);
-  if (baseFemale) return baseFemale;
-
-  if (exactLocaleVoices.length > 0) return exactLocaleVoices[0];
-  if (baseVoices.length > 0) return baseVoices[0];
-
-  // Android Chrome fallback: try sw-KE / sw-TZ / any sw voice
-  if (base === 'sw') {
-    const anySw = voices.find((v) => /kiswahili|swahili/i.test(`${v.name} ${v.lang}`));
-    if (anySw) return anySw;
-  }
-
-  return voices.find((v) => v.default) || voices[0] || null;
+export function useSpeechPlayback(): SpeechSnapshot {
+  return useSyncExternalStore(subscribeSpeechState, getSpeechSnapshot, getSpeechSnapshot);
 }
 
 export function speakBusinessText(
   text: string,
   language?: string | null,
   onEnd?: () => void,
+  options?: { id?: string },
 ): boolean {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
-  const cleanText = stripMarkdownForSpeech(text).slice(0, 1800);
-  if (!cleanText) return false;
-
-  try {
-    window.speechSynthesis.cancel();
-    // Android Chrome sometimes pauses synthesis when idle
-    if (window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-    }
-
-    const locale = resolveSpeechLocale(language);
-    const speakNow = () => {
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.lang = locale;
-      utterance.rate = locale.startsWith('sw') ? 0.96 : 0.98;
-      utterance.pitch = 1.04;
-      const voice = pickPreferredVoice(locale);
-      if (voice) {
-        utterance.voice = voice;
-        utterance.lang = voice.lang || locale;
-      }
-      if (onEnd) {
-        utterance.onend = onEnd;
-        utterance.onerror = onEnd;
-      }
-      window.speechSynthesis.speak(utterance);
-    };
-
-    const voices = refreshCachedVoices();
-    if (voices.length === 0) {
-      // Briefly wait for Android Chrome to populate voices, then speak immediately
-      let spoken = false;
-      const once = () => {
-        if (spoken) return;
-        spoken = true;
-        refreshCachedVoices();
-        speakNow();
-      };
-      window.speechSynthesis.onvoiceschanged = once;
-      window.setTimeout(once, 220);
-    } else {
-      speakNow();
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  const id = options?.id || `speech_${Date.now()}`;
+  return startSpeech({
+    id,
+    text,
+    language: language || 'sw',
+    onComplete: onEnd,
+  });
 }
 
 export function stopSpeakingBusinessText(): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-  } catch {
-    // Ignore synthesis cancel errors
+  stopSpeech();
+}
+
+function getPlaybackLabels(language?: string | null) {
+  const base = getSpeechBaseLanguage(language);
+  if (base === 'sw') {
+    return {
+      play: 'Cheza',
+      pause: 'Sitisha',
+      resume: 'Endelea',
+      stop: 'Simamisha',
+      replay: 'Cheza tena',
+      preparing: 'Inaandaa sauti…',
+      reading: 'Inasoma',
+      paused: 'Imesitishwa',
+      completed: 'Imekamilika',
+      error: 'Hitilafu ya sauti',
+      progress: 'Maendeleo ya usomaji',
+    };
   }
+  if (base === 'fr') {
+    return {
+      play: 'Lire',
+      pause: 'Pause',
+      resume: 'Reprendre',
+      stop: 'Arrêter',
+      replay: 'Réécouter',
+      preparing: 'Préparation…',
+      reading: 'Lecture',
+      paused: 'En pause',
+      completed: 'Terminé',
+      error: 'Erreur audio',
+      progress: 'Progression de la lecture',
+    };
+  }
+  return {
+    play: 'Play',
+    pause: 'Pause',
+    resume: 'Resume',
+    stop: 'Stop',
+    replay: 'Replay',
+    preparing: 'Preparing…',
+    reading: 'Reading',
+    paused: 'Paused',
+    completed: 'Completed',
+    error: 'Audio error',
+    progress: 'Reading progress',
+  };
+}
+
+export function SpeechPlaybackBar({
+  speech,
+  language,
+  onPlayFromStart,
+  variant = 'default',
+  compact = false,
+}: {
+  speech: SpeechSnapshot;
+  language?: string | null;
+  onPlayFromStart?: () => void;
+  variant?: 'default' | 'dark';
+  compact?: boolean;
+}) {
+  const labels = getPlaybackLabels(language || speech.language);
+  const isDark = variant === 'dark';
+  const isActiveRun = speech.status === 'playing' || speech.status === 'loading';
+  const isPaused = speech.status === 'paused';
+  const isError = speech.status === 'error';
+  const isCompleted = speech.status === 'completed';
+
+  const currentDisplayChunk =
+    speech.totalChunks <= 0
+      ? 0
+      : isCompleted
+        ? speech.totalChunks
+        : Math.min(speech.totalChunks, speech.chunkIndex + 1);
+
+  const statusText =
+    speech.status === 'loading'
+      ? labels.preparing
+      : speech.status === 'playing'
+        ? labels.reading
+        : isPaused
+          ? labels.paused
+          : isCompleted
+            ? labels.completed
+            : isError
+              ? labels.error
+              : labels.play;
+
+  const containerClass = isDark
+    ? 'rounded-xl bg-white/10 border border-white/15 px-3 py-2 text-white'
+    : 'rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 px-2.5 py-2 text-slate-700 dark:text-slate-200';
+
+  const primaryBtnClass = isDark
+    ? 'bg-[#079B87] hover:bg-[#068271] text-white'
+    : 'bg-[#079B87] hover:bg-[#068271] text-white';
+
+  const secondaryBtnClass = isDark
+    ? 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
+    : 'bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700';
+
+  const trackClass = isDark
+    ? 'bg-white/20'
+    : 'bg-slate-200 dark:bg-slate-700';
+
+  const metaClass = isDark
+    ? 'text-slate-200/90'
+    : 'text-slate-500 dark:text-slate-400';
+
+  const btnHeight = compact ? 'min-h-[30px] px-2 text-[11px]' : 'min-h-[34px] px-2.5 text-xs';
+
+  const handleReplay = () => {
+    if (!replaySpeech() && onPlayFromStart) {
+      onPlayFromStart();
+    }
+  };
+
+  return (
+    <div className={`${containerClass} space-y-1.5`} role="region" aria-label={labels.progress}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isActiveRun ? (
+            <button
+              type="button"
+              onClick={() => pauseSpeech()}
+              aria-label={labels.pause}
+              className={`inline-flex items-center gap-1 ${btnHeight} rounded-lg font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${primaryBtnClass}`}
+            >
+              {speech.status === 'loading' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Pause className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{labels.pause}</span>
+            </button>
+          ) : isPaused || isError ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (!resumeSpeech() && onPlayFromStart) {
+                  onPlayFromStart();
+                }
+              }}
+              aria-label={labels.resume}
+              className={`inline-flex items-center gap-1 ${btnHeight} rounded-lg font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${primaryBtnClass}`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span>{labels.resume}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleReplay}
+              aria-label={labels.play}
+              className={`inline-flex items-center gap-1 ${btnHeight} rounded-lg font-semibold transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${primaryBtnClass}`}
+            >
+              <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span>{labels.play}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleReplay}
+            aria-label={labels.replay}
+            title={labels.replay}
+            className={`inline-flex items-center gap-1 ${btnHeight} rounded-lg font-medium transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${secondaryBtnClass}`}
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            <span>{labels.replay}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => stopSpeakingBusinessText()}
+            aria-label={labels.stop}
+            title={labels.stop}
+            className={`inline-flex items-center gap-1 ${btnHeight} rounded-lg font-medium transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${secondaryBtnClass}`}
+          >
+            <Square className="w-3 h-3 fill-current shrink-0" />
+            <span>{labels.stop}</span>
+          </button>
+        </div>
+
+        <div className={`inline-flex items-center gap-1.5 text-[11px] font-medium tabular-nums ${metaClass}`}>
+          <span>{statusText}</span>
+          {speech.totalChunks > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                {currentDisplayChunk}/{speech.totalChunks}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-[#079B87] dark:text-teal-300">
+                {speech.progressPercent}%
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div
+        className={`h-1.5 w-full rounded-full overflow-hidden ${trackClass}`}
+        role="progressbar"
+        aria-label={labels.progress}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={speech.progressPercent}
+      >
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${
+            isError ? 'bg-amber-500' : 'bg-[#079B87]'
+          }`}
+          style={{ width: `${speech.progressPercent}%` }}
+        />
+      </div>
+
+      {speech.errorMessage && (
+        <p
+          className={`text-[11px] leading-snug ${
+            isDark ? 'text-amber-200' : 'text-amber-700 dark:text-amber-300'
+          }`}
+        >
+          {speech.errorMessage}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function VoiceMicButton({

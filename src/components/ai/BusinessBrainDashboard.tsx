@@ -20,7 +20,14 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { BrainDataBasis, BrainPeriodMetrics, BusinessBrainSnapshot } from '../../../shared/businessBrainEngine';
-import { speakBusinessText, stopSpeakingBusinessText } from './VoiceAssistantControls';
+import {
+  SpeechPlaybackBar,
+  speakBusinessText,
+  stopSpeakingBusinessText,
+  useSpeechPlayback,
+} from './VoiceAssistantControls';
+
+const BRAIN_BRIEFING_SPEECH_ID = 'business_brain_briefing';
 
 interface BusinessBrainDashboardProps {
   user: User;
@@ -267,7 +274,12 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
   const [loadingBriefing, setLoadingBriefing] = useState(false);
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const speech = useSpeechPlayback();
+  const isSpeechSelected =
+    speech.activeId === BRAIN_BRIEFING_SPEECH_ID && speech.status !== 'idle';
+  const isSpeaking =
+    speech.activeId === BRAIN_BRIEFING_SPEECH_ID &&
+    (speech.status === 'loading' || speech.status === 'playing');
 
   const brain = serverBrain || localSnapshot;
 
@@ -287,6 +299,7 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
         if (data.businessBrain) setServerBrain(data.businessBrain);
         if (typeof data.aiStatus?.configured === 'boolean') setAiConfigured(data.aiStatus.configured);
         if (data.briefing) {
+          stopSpeakingBusinessText();
           setBriefing(data.briefing);
           setBriefingModel(data.model || 'gemini-4-hydrogen');
         } else if (includeBriefing && data.aiStatus?.configured === true && data.aiStatus?.message) {
@@ -316,11 +329,9 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
     if (!briefing) return;
     if (isSpeaking) {
       stopSpeakingBusinessText();
-      setIsSpeaking(false);
       return;
     }
-    const ok = speakBusinessText(briefing, language, () => setIsSpeaking(false));
-    setIsSpeaking(ok);
+    speakBusinessText(briefing, language, undefined, { id: BRAIN_BRIEFING_SPEECH_ID });
   };
 
   return (
@@ -383,8 +394,20 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
         )}
         {aiNotice && <div className="rounded-xl bg-amber-500/12 border border-amber-400/35 p-3 text-xs text-amber-100">{aiNotice}</div>}
         {briefing && (
-          <div className="rounded-xl bg-white/8 border border-white/12 p-4 space-y-2">
+          <div className="rounded-xl bg-white/8 border border-white/12 p-4 space-y-3">
             <p className="text-sm leading-[1.68] text-white whitespace-pre-line break-words [overflow-wrap:anywhere]">{briefing}</p>
+            {isSpeechSelected && (
+              <SpeechPlaybackBar
+                speech={speech}
+                language={language}
+                variant="dark"
+                onPlayFromStart={() =>
+                  speakBusinessText(briefing, language, undefined, {
+                    id: BRAIN_BRIEFING_SPEECH_ID,
+                  })
+                }
+              />
+            )}
             {briefingModel && <div className="text-[10px] font-mono text-teal-200/80">{briefingModel} · {brain.todayDate}</div>}
           </div>
         )}

@@ -28,9 +28,11 @@ import { AiFormattedMessage } from './AiFormattedMessage';
 import { AiImageLightbox, AiVisualGallery, AiVisualNotice } from './AiVisualGallery';
 import { formatChatTimestamp } from '../../services/aiChatHistoryService';
 import {
+  SpeechPlaybackBar,
   VoiceReadAloudToggle,
   speakBusinessText,
   stopSpeakingBusinessText,
+  useSpeechPlayback,
 } from './VoiceAssistantControls';
 import {
   detectClientLocalTime,
@@ -196,7 +198,7 @@ export function AiChatWorkspace({
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
-  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const speech = useSpeechPlayback();
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [sharedMsgId, setSharedMsgId] = useState<string | null>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
@@ -249,6 +251,10 @@ export function AiChatWorkspace({
   }, [messages.length, lastMsgText, loading, scrollToLatest]);
 
   useEffect(() => {
+    stopSpeakingBusinessText();
+  }, [activeConversationId]);
+
+  useEffect(() => {
     return () => stopSpeakingBusinessText();
   }, []);
 
@@ -260,13 +266,14 @@ export function AiChatWorkspace({
   };
 
   const handleToggleSpeak = (msg: AiChatMessageItem) => {
-    if (speakingMsgId === msg.id) {
+    const isActiveForMsg =
+      speech.activeId === msg.id &&
+      (speech.status === 'loading' || speech.status === 'playing');
+    if (isActiveForMsg) {
       stopSpeakingBusinessText();
-      setSpeakingMsgId(null);
       return;
     }
-    const ok = speakBusinessText(msg.text, language, () => setSpeakingMsgId(null));
-    if (ok) setSpeakingMsgId(msg.id);
+    speakBusinessText(msg.text, language, undefined, { id: msg.id });
   };
 
   const handleCopy = async (msg: AiChatMessageItem) => {
@@ -481,7 +488,11 @@ export function AiChatWorkspace({
               messages.map((msg, idx) => {
                 const isUser = msg.role === 'user';
                 const regenPrompt = !isUser ? findPreviousUserPrompt(idx) : null;
-                const isSpeaking = speakingMsgId === msg.id;
+                const isSpeechSelected =
+                  speech.activeId === msg.id && speech.status !== 'idle';
+                const isSpeaking =
+                  speech.activeId === msg.id &&
+                  (speech.status === 'loading' || speech.status === 'playing');
                 const isCopied = copiedMsgId === msg.id;
                 const isShared = sharedMsgId === msg.id;
                 const currentFeedback = feedbackMap[msg.id] ?? null;
@@ -589,6 +600,17 @@ export function AiChatWorkspace({
                     )}
 
                     {/* Response Action Toolbar */}
+                    {!msg.isStreaming && isSpeechSelected && (
+                      <div className="pt-1.5">
+                        <SpeechPlaybackBar
+                          speech={speech}
+                          language={language}
+                          onPlayFromStart={() =>
+                            speakBusinessText(msg.text, language, undefined, { id: msg.id })
+                          }
+                        />
+                      </div>
+                    )}
                     {!msg.isStreaming && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
                         <div className="flex flex-wrap items-center gap-1">
